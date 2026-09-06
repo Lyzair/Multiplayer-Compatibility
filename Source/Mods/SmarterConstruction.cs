@@ -1,4 +1,5 @@
-﻿using System.Collections;
+using System;
+using System.Collections;
 using System.Reflection;
 using HarmonyLib;
 using Verse;
@@ -11,16 +12,18 @@ namespace Multiplayer.Compat
     [MpCompatFor("dhultgren.smarterconstruction")]
     class SmarterConstruction
     {
-        // Patch_WorkGiver_Scanner_GetPriority
+        // Patch_WorkGiver_Scanner_GetPriority (unchanged: still a static field)
         private static AccessTools.FieldRef<IDictionary> workGiverScannerCacheField;
-        // ClosedRegionDetector
-        private static AccessTools.FieldRef<object> closedRegionDetectorCacheField;
-        // EncloseThingsCache
-        private static AccessTools.FieldRef<object, IDictionary> encloseThingsCacheField;
-        // PawnPositionCache
+        // EncloseThingsCache and PawnPositionCache used to be static/global caches reachable
+        // through a single field ref each; both are now per-Map MapComponents instead, so
+        // their cache fields have to be cleared per map via reflection rather than one
+        // static FieldRef.
+        private static Type encloseThingsCacheType;
+        private static FieldInfo encloseThingsCacheField;
+        private static Type pawnPositionCacheType;
         private static FieldInfo positionsCacheField;
         private static FieldInfo lastPositionsCacheCleanupField;
-        // WorkGiver_ConstructFinishFrames_JobOnThing
+        // WorkGiver_ConstructFinishFrames_JobOnThing (unchanged: still a static field)
         private static AccessTools.FieldRef<int> constructFinishFrameCurrentTickField;
 
         public SmarterConstruction(ModContentPack mod)
@@ -38,14 +41,12 @@ namespace Multiplayer.Compat
             {
                 workGiverScannerCacheField = AccessTools.StaticFieldRefAccess<IDictionary>(AccessTools.DeclaredField(type, "cache"));
 
-                closedRegionDetectorCacheField = AccessTools.StaticFieldRefAccess<object>(
-                    AccessTools.DeclaredField("SmarterConstruction.Core.ClosedRegionDetector:cache"));
-                encloseThingsCacheField = AccessTools.FieldRefAccess<IDictionary>("SmarterConstruction.Core.EncloseThingsCache:cache");
+                encloseThingsCacheType = AccessTools.TypeByName("SmarterConstruction.Core.EncloseThingsCache");
+                encloseThingsCacheField = AccessTools.DeclaredField(encloseThingsCacheType, "_cache");
 
-                type = AccessTools.TypeByName("SmarterConstruction.Core.PawnPositionCache");
-                // Harmony seems to fail to create FieldRef<T> on those 2, so just gonna use FieldInfo instead.
-                positionsCacheField = AccessTools.DeclaredField(type, "positionCache");
-                lastPositionsCacheCleanupField = AccessTools.DeclaredField(type, "lastCacheCleanup");
+                pawnPositionCacheType = AccessTools.TypeByName("SmarterConstruction.Core.PawnPositionCache");
+                positionsCacheField = AccessTools.DeclaredField(pawnPositionCacheType, "_positionCache");
+                lastPositionsCacheCleanupField = AccessTools.DeclaredField(pawnPositionCacheType, "_lastCacheCleanup");
 
                 constructFinishFrameCurrentTickField = AccessTools.StaticFieldRefAccess<int>(
                     AccessTools.DeclaredField("SmarterConstruction.Patches.WorkGiver_ConstructFinishFrames_JobOnThing:currentTick"));
@@ -58,12 +59,21 @@ namespace Multiplayer.Compat
         private static void ClearCache()
         {
             workGiverScannerCacheField().Clear();
-            // ClosedRegionDetector.cache.cache.Clear();
-            encloseThingsCacheField(closedRegionDetectorCacheField()).Clear();
 
-            ((IDictionary)positionsCacheField.GetValue(null)).Clear();
-            // Reset the last cleanup tick field, as if we load an older save - it'll have to wait until the previously assigned tick to cleanup.
-            lastPositionsCacheCleanupField.SetValue(null, 0);
+            foreach (var map in Find.Maps)
+            {
+                var encloseComp = map.GetComponent(encloseThingsCacheType);
+                if (encloseComp != null)
+                    ((IDictionary)encloseThingsCacheField.GetValue(encloseComp)).Clear();
+
+                var positionComp = map.GetComponent(pawnPositionCacheType);
+                if (positionComp != null)
+                {
+                    ((IDictionary)positionsCacheField.GetValue(positionComp)).Clear();
+                    // Reset the last cleanup tick field, as if we load an older save - it'll have to wait until the previously assigned tick to cleanup.
+                    lastPositionsCacheCleanupField.SetValue(positionComp, 0);
+                }
+            }
 
             // Small chance it could cause issues when the loaded game is on the same tick as the tick stored by this field
             constructFinishFrameCurrentTickField() = -1;
