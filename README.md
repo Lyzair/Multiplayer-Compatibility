@@ -106,6 +106,7 @@ Smart Medicine | [![url][steam]](https://steamcommunity.com/sharedfiles/filedeta
 Smart Speed | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1504723424) [![url][repo]](https://github.com/juanosarg/Smart-Speed)
 Quick Stockpile Creation | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1742151109) 
 Sparkling Worlds | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1123043922) 
+Stargates | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2831698056) 
 SRTS Expanded | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1845423808) [![url][repo]](https://github.com/Neceros/SRTS-Expanded)
 Stuffed Floors | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=853043503) [![url][repo]](https://github.com/fluffy-mods/StuffedFloors)
 Tacticowl | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2936140288) [![url][repo]](https://github.com/Owlchemist/RunGunAndDestroy)
