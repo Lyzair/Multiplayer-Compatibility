@@ -24,8 +24,10 @@ namespace Multiplayer.Compat
                 MpCompat.RegisterLambdaMethod("AlphaGenes.Ability_MineralOverdrive", "GetGizmos", 0, 2);
                 // Toggle off (0) or on (1)
                 MpCompat.RegisterLambdaMethod("AlphaGenes.Ability_ReactiveArmour", "GetGizmos", 0, 2);
-                // Dev: reset scorpion counter to 0 (if it bugs out)
-                MpCompat.RegisterLambdaDelegate("AlphaGenes.CompScorpionCounter", "CompGetGizmosExtra", 0).SetDebugOnly();
+                // CompScorpionCounter.CompGetGizmosExtra (dev: reset scorpion counter to 0)
+                // no longer exists - the whole method, and the scorpion-counter dev gizmo it
+                // built, is commented out in current source (CompScorpionCounter is now an
+                // unused stub ThingComp). Nothing to register.
                 // Dev: force mutation
                 MpCompat.RegisterLambdaMethod("AlphaGenes.HediffComp_RandomMutation", "CompGetGizmos", 0).SetDebugOnly();
             }
