@@ -112,6 +112,7 @@ Tacticowl | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?
 TD Enhancement Pack - Continued | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3525414162) [![url][repo]](https://github.com/MemeGoddess/RimWorld-EnhancementPack)
 Time of day switches | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=776114412) 
 Toggleable Shields | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2690413766) [![url][repo]](https://github.com/Owlchemist/toggleable-shields)
+Use Bedrolls (Continued) | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3534169351) 
 Utility Columns | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2013476665) [![url][repo]](https://github.com/RealTelefonmast/UtilityColumns)
 Vanilla Achievements Expanded | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2288125657) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaAchievementsExpanded)
 Vanilla Animals Expanded - Caves | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2576512001) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaAnimalsExpanded-Caves)
