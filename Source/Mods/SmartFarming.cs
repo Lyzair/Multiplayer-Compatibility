@@ -1,6 +1,7 @@
 ﻿using System.Collections;
 using HarmonyLib;
 using Multiplayer.API;
+using RimWorld;
 using Verse;
 
 namespace Multiplayer.Compat
@@ -27,7 +28,11 @@ namespace Multiplayer.Compat
             MpCompat.RegisterLambdaDelegate(type, "Init", 3, 5, 6, 8);
             MP.RegisterSyncMethod(type, "SwitchSowMode"); // Called from two places
             MP.RegisterSyncMethod(type, "SwitchPriority"); // Called from two places
-            MP.RegisterSyncMethod(type, "MergeZones");
+            // Name-only lookup throws AmbiguousMatchException against the currently shipped
+            // assembly (a second MergeZones overload exists there that isn't visible in this
+            // GitHub checkout) - pin the exact signature actually called from Patch_GrowZone
+            // (zoneData.MergeZones(thisZone, basisZone), both Zone_Growing) to disambiguate.
+            MP.RegisterSyncMethod(type, "MergeZones", new SyncType[] { typeof(Zone_Growing), typeof(Zone_Growing) });
             MP.RegisterSyncWorker<object>(SyncZoneData, type);
         }
 
