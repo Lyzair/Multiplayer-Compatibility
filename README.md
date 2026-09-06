@@ -63,6 +63,7 @@ Grazing Lands | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetai
 Healer Mech Serum Choice | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2714095848) [![url][repo]](https://github.com/XT-0xFF/HealerMechSerumChoice)
 Immortals | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1984905966) 
 LightsOut | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2584269293) [![url][repo]](https://github.com/NathanIkola/LightsOut)
+Mass Graves (Continued) | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3545739596) 
 Medical Tab | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=715565817) [![url][repo]](https://github.com/fluffy-mods/MedicalTab)
 Medicines+ | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2558272601) [![url][repo]](https://github.com/Atla55/Medicines-Plus)
 Minify Everything | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=872762753) [![url][repo]](https://github.com/erdelf/MinifyEverything)
