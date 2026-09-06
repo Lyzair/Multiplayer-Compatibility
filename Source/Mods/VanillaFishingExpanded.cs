@@ -26,16 +26,23 @@ namespace Multiplayer.Compat
                 PatchingUtilities.PatchPushPopRand("VCE_Fishing.JobDriver_Fish:SelectFishToCatch");
             }
 
-            // Gizmo (select fish size to catch)
+            // Gizmo (select fish size to catch) - only exists in the non-Odyssey build.
+            // LoadFolders.xml swaps in a whole different 1.6Odyssey source tree when the
+            // Odyssey DLC is active, where this zone/gizmo system was replaced by Odyssey's
+            // own native fishing mechanics - Command_SetFishList/Zone_Fishing/JobDriver_Fish
+            // don't exist there at all, so there's nothing to patch for that variant.
             {
                 commandType = AccessTools.TypeByName("VCE_Fishing.Command_SetFishList");
-                mapField = AccessTools.FieldRefAccess<Map>(commandType, "map");
-                fishingZoneField = AccessTools.FieldRefAccess<Zone>(commandType, "zone");
+                if (commandType != null)
+                {
+                    mapField = AccessTools.FieldRefAccess<Map>(commandType, "map");
+                    fishingZoneField = AccessTools.FieldRefAccess<Zone>(commandType, "zone");
 
-                MpCompat.RegisterLambdaMethod(commandType, "ProcessInput", Enumerable.Range(0, 3).ToArray());
-                MP.RegisterSyncWorker<Command>(SyncFishingZoneChange, commandType, shouldConstruct: false);
+                    MpCompat.RegisterLambdaMethod(commandType, "ProcessInput", Enumerable.Range(0, 3).ToArray());
+                    MP.RegisterSyncWorker<Command>(SyncFishingZoneChange, commandType, shouldConstruct: false);
 
-                MpCompat.RegisterLambdaMethod(AccessTools.TypeByName("VCE_Fishing.Zone_Fishing"), "GetGizmos", 1);
+                    MpCompat.RegisterLambdaMethod(AccessTools.TypeByName("VCE_Fishing.Zone_Fishing"), "GetGizmos", 1);
+                }
             }
         }
 
