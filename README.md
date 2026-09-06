@@ -84,6 +84,7 @@ Processor Framework | [![url][steam]](https://steamcommunity.com/workshop/filede
 Quality Builder | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=754637870) 
 ReGrowth: Core | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2260097569) [![url][repo]](https://github.com/Helixien/ReGrowth-Core)
 Reinforced Mechanoid 2 | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2910050186) [![url][repo]](https://github.com/Helixien/ReinforcedMechanoids-2)
+Replace Stuff - Continued | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3526354009) 
 ResearchPowl | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2877856030) 
 Reunion | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1985186461) [![url][repo]](https://github.com/kyrun/rimworld-reunion)
 [RH2] Faction: V.O.I.D | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2883208829)
