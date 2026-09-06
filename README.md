@@ -43,6 +43,7 @@ Corruption: Worship | [![url][steam]](https://steamcommunity.com/sharedfiles/fil
 Custom Prisoner Interactions | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2841231775) [![url][repo]](https://github.com/emipa606/CustomPrisonerInteractions)
 Cut plants before building | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1539025677) 
 Deep Storage | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1617282896) [![url][repo]](https://github.com/lilwhitemouse/RimWorld-LWM.DeepStorage)
+Map Preview | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2800857642) 
 Netrve's DeepStorage GUI | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2169841018) [![url][repo]](https://github.com/Dakraid/RW_DSGUI/)
 Designator Shapes | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=1235181370) [![url][repo]](https://github.com/merthsoft/designator-shapes)
 Desynchronized | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2222607126) [![url][repo]](https://github.com/Vectorial1024/Desynchronized)
