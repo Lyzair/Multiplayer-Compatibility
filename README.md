@@ -148,6 +148,7 @@ Vanilla Traits Expanded | [![url][steam]](https://steamcommunity.com/sharedfiles
 What the hack?! | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1505914869) [![url][repo]](https://github.com/rheirman/WhatTheHack/)
 Windows | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2571189146) [![url][repo]](https://github.com/Owlchemist/OpenTheWindows)
 Work Tab | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=725219116) [![url][repo]](https://github.com/fluffy-mods/WorkTab)
+Worldbuilder | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3522102833) [![url][repo]](https://github.com/fernyrepos/Worldbuilder)
 Compositable Loadouts | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=2679126859) [![url][repo]](https://github.com/simplyWiri/Loadout-Compositing)
 Save Our Ship 2 | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1909914131) 
 Vanilla Expanded Framework and other Vanilla Expanded mods | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2023507013) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaExpandedFramework)
