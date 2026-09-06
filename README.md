@@ -22,6 +22,7 @@ Alpha Mythology | [![url][steam]](https://steamcommunity.com/sharedfiles/filedet
 Android tiers | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1386412863) [![url][repo]](https://github.com/Atla55/Android-Tiers-Core)
 Animals logic | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1098354593) [![url][repo]](https://github.com/quicksilverfox/RimworldMods/tree/master/AnimalsLogic)
 Animal Tab | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=712141500) [![url][repo]](https://github.com/fluffy-mods/AnimalTab)
+Animals at Work - Herding Dogs | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3766198296) 
 Anima Obelisk | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2614248835) 
 Auto-Extract Genes | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2882834449) 
 Autoharvester Auto-cycle | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2603143540) 
