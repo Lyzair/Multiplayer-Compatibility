@@ -26,6 +26,7 @@ Anima Obelisk | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetai
 Auto-Extract Genes | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2882834449) 
 Autoharvester Auto-cycle | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2603143540) 
 Avoid Friendly Fire | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1134165362) [![url][repo]](https://github.com/Falconne/AvoidFriendlyFire)
+Cash Register (Continued) | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3509487668) 
 Dubs Bad Hygiene | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=836308268) [![url][repo]](https://github.com/Dubwise56/Dubs-Bad-Hygiene)
 Better ground-penetrating scanner | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2809972387) 
 Biotech Expansion - Mythic | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2883216840) [![url][repo]](https://github.com/Lennoxite/bte-mythic)
