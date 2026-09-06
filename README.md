@@ -62,6 +62,7 @@ Giddy-Up 2 | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/
 Grazing Lands | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1770268130) [![url][repo]](https://github.com/catgirlfighter/RimWorld_GrazingLands)
 Healer Mech Serum Choice | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2714095848) [![url][repo]](https://github.com/XT-0xFF/HealerMechSerumChoice)
 Immortals | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1984905966) 
+Improved Auto Slaughter | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3378091537) [![url][repo]](https://github.com/llunak/rimworld-improvedautoslaughter)
 LightsOut | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2584269293) [![url][repo]](https://github.com/NathanIkola/LightsOut)
 Medical Tab | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=715565817) [![url][repo]](https://github.com/fluffy-mods/MedicalTab)
 Medicines+ | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2558272601) [![url][repo]](https://github.com/Atla55/Medicines-Plus)
