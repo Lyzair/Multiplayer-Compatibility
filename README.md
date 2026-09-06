@@ -33,6 +33,7 @@ Biotech Mech Stuff Elongated - Mechanoid Upgrades V2 | [![url][steam]](https://s
 Blueprints | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=708455313) [![url][repo]](https://github.com/fluffy-mods/Blueprints)
 Cash Register | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2506046833) [![url][repo]](https://github.com/OrionFive/CashRegister)
 Choice Of Psycasts | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2293460251) 
+Psycasts Synergies | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3761869362) [![url][repo]](https://github.com/Astryls/Psycasts2)
 Cleaning Area | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=870089952) 
 Clean Pathfinding 2 | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2603765747) [![url][repo]](https://github.com/Owlchemist/clean-pathfinding)
 Clutter Structures | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2008681009) [![url][repo]](https://github.com/neronix17/-O21-Clutter-Structure)
