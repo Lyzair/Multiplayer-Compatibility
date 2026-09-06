@@ -47,6 +47,7 @@ Netrve's DeepStorage GUI | [![url][steam]](https://steamcommunity.com/sharedfile
 Designator Shapes | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=1235181370) [![url][repo]](https://github.com/merthsoft/designator-shapes)
 Desynchronized | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2222607126) [![url][repo]](https://github.com/Vectorial1024/Desynchronized)
 Dragon's Descent | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=2026992161) [![url][repo]](https://github.com/Aether-Guild/Dragons-Descent/)
+Dryads & Gauranlen Trees Reworked | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3334448055) 
 Dubs Mint Menus | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1446523594) 
 Dubs Mint Minimap | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1662119905) 
 Dubs Paint Shop | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1579516669) 
