@@ -40,6 +40,7 @@ Common Sense | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetail
 Corruption: Core | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2547885439) [![url][repo]](https://github.com/Ogliss/Corruption.Core)
 Corruption: Psykers | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2547886449) [![url][repo]](https://github.com/Ogliss/Corruption.Psykers)
 Corruption: Worship | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2555397551) [![url][repo]](https://github.com/Ogliss/Corruption.Worship)
+Cosmic Horrors Continued | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3615542371) 
 Custom Prisoner Interactions | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2841231775) [![url][repo]](https://github.com/emipa606/CustomPrisonerInteractions)
 Cut plants before building | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1539025677) 
 Deep Storage | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1617282896) [![url][repo]](https://github.com/lilwhitemouse/RimWorld-LWM.DeepStorage)
