@@ -1,0 +1,61 @@
+using HarmonyLib;
+using Multiplayer.API;
+using Verse;
+
+namespace Multiplayer.Compat
+{
+    // Keyz Allow Utilities (keyz182.KeyzAllowUtilities)
+    // <see href="https://github.com/keyz182/KeyzAllowUtils"/>
+    //
+    // This mod ships its own native MP-compat companion assembly
+    // (1.6/Source/KeyzAllowUtilities.Multiplayer, loaded only when RimWorld Multiplayer is
+    // active) that already registers HaulUrgentlyActions.DesignateHaulUrgently/
+    // CancelHaulUrgently/DesignateHaulUrgentlyBulk and un-syncs Select Similar. But three other
+    // Command_Action gizmos added by the same Harmony postfix
+    // (Thing_Patches.GetGizmos_Patch, in 1.6/Source/
+    // KeyzAllowUtilities/HarmonyPatches/Thing_Patches.cs) mutate Scribe-saved world state
+    // directly from inline action lambdas with no equivalent sync registration anywhere in that
+    // native companion:
+    //
+    //  - "Do Not Haul" toggle-on (no des yet) - lambda ordinal 4 - removes any Haul Urgently
+    //    designation and adds a KAU_NoHaulDesignation directly via DesignationManager, then
+    //    cancels any in-flight haul jobs targeting the thing.
+    //  - "Do Not Haul" toggle-off (des present) - lambda ordinal 5 - removes the
+    //    KAU_NoHaulDesignation directly via DesignationManager.
+    //  - "Claim all doors" - lambda ordinal 6 - loops every unclaimed Building_Door on the map
+    //    and calls SetFaction(Faction.OfPlayer) on each, a Scribe-saved field mutation.
+    //
+    // All three lambdas are compiler-generated instance methods on Thing_Patches's
+    // <>c__DisplayClass28_0/_1 (they close over __instance/currentMap/des, captured from the
+    // static postfix's parameters and locals - not just `this`, since the enclosing method is
+    // static), so each needs RegisterLambdaDelegate rather than RegisterLambdaMethod. Ordinals
+    // confirmed via ilspycmd -il against the built 1.6/Assemblies/
+    // KeyzAllowUtilities.dll: GetGizmos_Patch's 7 action lambdas are
+    // <GetGizmos_Patch>b__0..b__6 in declaration order (multi-select, select-rotting,
+    // haul-urgently-on, haul-urgently-off, no-haul-on, no-haul-off, claim-all-doors); the
+    // haul-urgently pair (ordinals 2/3) is already covered by the native companion's direct
+    // registration of the HaulUrgentlyActions methods they call into, and select/select-rotting
+    // (ordinals 0/1) only ever change local selection state, not Scribe-saved data - so only
+    // ordinals 4/5/6 need registering here.
+    [MpCompatFor("keyz182.KeyzAllowUtilities")]
+    public class KeyzAllowUtilities
+    {
+        public KeyzAllowUtilities(ModContentPack mod)
+        {
+            LongEventHandler.ExecuteWhenFinished(Init);
+        }
+
+        private static void Init()
+        {
+            var type = AccessTools.TypeByName("KeyzAllowUtilities.HarmonyPatches.Thing_Patches");
+            if (type == null)
+            {
+                Log.Warning("MPCompat :: KeyzAllowUtilities - could not find type KeyzAllowUtilities.HarmonyPatches.Thing_Patches, skipping");
+                return;
+            }
+
+            // 4 = "Do Not Haul" toggle-on, 5 = toggle-off, 6 = "Claim all doors".
+            MpCompat.RegisterLambdaDelegate(type, "GetGizmos_Patch", 4, 5, 6);
+        }
+    }
+}
