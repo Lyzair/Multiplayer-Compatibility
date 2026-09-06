@@ -77,6 +77,7 @@ Perspective: Buildings | [![url][steam]](https://steamcommunity.com/sharedfiles/
 Pharmacist | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1365242717) [![url][repo]](https://github.com/fluffy-mods/Pharmacist)
 Pick Up And Haul | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1279012058) [![url][repo]](https://github.com/Mehni/PickUpAndHaul/)
 Pocket Sand | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2226330302) 
+Planning Extended | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2877392159) [![url][repo]](https://github.com/Scherub/rw-planning-extended)
 PokéWorld | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2652029657) [![url][repo]](https://github.com/Gargamiel/PokeWorld)
 PowerSwitch | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=717632155) [![url][repo]](https://github.com/HaploX1/RimWorld-PowerSwitch)
 Prison Commons | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=2630896782) 
