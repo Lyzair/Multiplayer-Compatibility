@@ -80,6 +80,7 @@ Pocket Sand | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails
 PokéWorld | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2652029657) [![url][repo]](https://github.com/Gargamiel/PokeWorld)
 PowerSwitch | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=717632155) [![url][repo]](https://github.com/HaploX1/RimWorld-PowerSwitch)
 Prison Commons | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=2630896782) 
+Prioritize Research | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3523205869) [![url][repo]](https://github.com/Maxhd1234/CM_Prioritize_Research)
 Processor Framework | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=2633514537) [![url][repo]](https://github.com/Syrchalis/ProcessorFramework)
 Quality Builder | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=754637870) 
 ReGrowth: Core | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2260097569) [![url][repo]](https://github.com/Helixien/ReGrowth-Core)
