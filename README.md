@@ -108,6 +108,7 @@ Quick Stockpile Creation | [![url][steam]](https://steamcommunity.com/sharedfile
 Sparkling Worlds | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1123043922) 
 SRTS Expanded | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1845423808) [![url][repo]](https://github.com/Neceros/SRTS-Expanded)
 Stuffed Floors | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=853043503) [![url][repo]](https://github.com/fluffy-mods/StuffedFloors)
+Tabula Rasa | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1660622094) [![url][repo]](https://github.com/Outpost-21/Tabula-Rasa)
 Tacticowl | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2936140288) [![url][repo]](https://github.com/Owlchemist/RunGunAndDestroy)
 TD Enhancement Pack - Continued | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3525414162) [![url][repo]](https://github.com/MemeGoddess/RimWorld-EnhancementPack)
 Time of day switches | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=776114412) 
