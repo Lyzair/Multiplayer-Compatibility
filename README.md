@@ -71,6 +71,7 @@ Misc. Training | [![url][steam]](https://steamcommunity.com/sharedfiles/filedeta
 More Archotech Garbage | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2391102796) 
 More Faction Interaction | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2379076640) [![url][repo]](https://github.com/emipa606/MoreFactionInteraction)
 One bed to sleep with all | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2572109781) [![url][repo]](https://github.com/densevoid/one-bed-to-sleep-with-all)
+One with Death | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3448902635) 
 Path Avoid | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1180719857) [![url][repo]](https://github.com/KiameV/rimworld-pathavoid)
 Performance Optimizer | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2664723367) [![url][repo]](https://github.com/Taranchuk/PerformanceOptimizer)
 Perspective: Buildings | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2594383552) [![url][repo]](https://github.com/Owlchemist/perspective-buildings)
