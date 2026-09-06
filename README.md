@@ -121,6 +121,7 @@ Vanilla Brewing Expanded | [![url][steam]](https://steamcommunity.com/workshop/f
 Vanilla Events Expanded | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1938420742) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaEventsExpanded)
 Vanilla Expanded Framework and other Vanilla Expanded mods | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2023507013) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaExpandedFramework)
 Vanilla Factions Expanded - Ancients | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2654846754) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaFactionsExpanded-Ancients)
+Vanilla Factions Expanded - Empire | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2938820380) 
 Vanilla Factions Expanded - Insectoids | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2149755445) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaFactionsExpanded-Insectoids)
 Vanilla Factions Expanded - Mechanoids | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2329011599) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaFactionsExpanded-Mechanoid)
 Vanilla Factions Expanded - Medieval | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2023513450) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaFactionsExpanded-Medieval)
