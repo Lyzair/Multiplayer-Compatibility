@@ -24,8 +24,13 @@ namespace Multiplayer.Compat
     // DynamicAnimeCombat.dll: neither CompHoldFormation nor CompForceExchange has a
     // <>c__DisplayClass, only the iterator state machine for CompGetGizmosExtra itself), so they
     // compile to plain private instance methods - registered via RegisterLambdaMethod, not
-    // RegisterLambdaDelegate. Each CompGetGizmosExtra contains exactly one lambda, so ordinal 0 in
-    // both cases.
+    // RegisterLambdaDelegate.
+    //
+    // CompHoldFormation.CompGetGizmosExtra contains two lambdas, in source order: ordinal 0 is the
+    // Command_Toggle's isActive getter (`() => _holdFormation`), ordinal 1 is its toggleAction.
+    // Only ordinal 1 mutates state; syncing ordinal 0 sends a command every frame the gizmo is
+    // drawn and leaves the toggle itself unsynced. CompForceExchange.CompGetGizmosExtra has a
+    // single lambda, its Command_Action action, so ordinal 0 is correct there.
     [MpCompatFor("tiuchnir.dac")]
     public class DynamicAnimeCombat
     {
@@ -43,7 +48,7 @@ namespace Multiplayer.Compat
             }
             else
             {
-                MpCompat.RegisterLambdaMethod(holdFormationType, "CompGetGizmosExtra", MethodType.Normal, 0);
+                MpCompat.RegisterLambdaMethod(holdFormationType, "CompGetGizmosExtra", MethodType.Normal, 1);
             }
 
             var forceExchangeType = AccessTools.TypeByName("DynamicAnimeCombat.Components.CompForceExchange");
