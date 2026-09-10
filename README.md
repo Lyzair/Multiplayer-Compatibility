@@ -46,6 +46,7 @@ Deep Storage | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetail
 Netrve's DeepStorage GUI | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2169841018) [![url][repo]](https://github.com/Dakraid/RW_DSGUI/)
 Designator Shapes | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=1235181370) [![url][repo]](https://github.com/merthsoft/designator-shapes)
 Desynchronized | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2222607126) [![url][repo]](https://github.com/Vectorial1024/Desynchronized)
+Do The Rituals Yourselves | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3511385838) [![url][repo]](https://github.com/Woolyung/DoTheRitualsYourselves)
 Dragon's Descent | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=2026992161) [![url][repo]](https://github.com/Aether-Guild/Dragons-Descent/)
 Dubs Mint Menus | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1446523594) 
 Dubs Mint Minimap | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1662119905) 
