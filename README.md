@@ -146,6 +146,7 @@ Vanilla Social Interactions Expanded | [![url][steam]](https://steamcommunity.co
 Vanilla Storytellers Expanded - Winston Waves | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2734032569) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaStorytellersExpanded-WinstonWave)
 Vanilla Traits Expanded | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2296404655) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaTraitsExpanded)
 What the hack?! | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1505914869) [![url][repo]](https://github.com/rheirman/WhatTheHack/)
+Walk Around Park | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3775681844)
 Windows | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2571189146) [![url][repo]](https://github.com/Owlchemist/OpenTheWindows)
 Work Tab | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=725219116) [![url][repo]](https://github.com/fluffy-mods/WorkTab)
 Compositable Loadouts | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=2679126859) [![url][repo]](https://github.com/simplyWiri/Loadout-Compositing)
