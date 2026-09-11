@@ -90,6 +90,7 @@ Reunion | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id
 Rim-Effect: Core | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2479560240) [![url][repo]](https://github.com/AndroidQuazar/RimEffect-Core)
 Rim-Effect: Drell | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2651150217) [![url][repo]](https://github.com/AndroidQuazar/RimEffect-Drell)
 Rim-Effect: Extended Cut | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2479492267) [![url][repo]](https://github.com/Helixien/RimEffect-ExtendedCut)
+RimFeast | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3771681153)
 RimFridge | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1180721235) [![url][repo]](https://github.com/KiameV/rimworld-rimfridge)
 RimImmortal-Core | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3296476341)
 Rimsential - Spaceports | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2663999215) [![url][repo]](https://github.com/SomewhereOutInSpace/Rimworld-Spaceports)
