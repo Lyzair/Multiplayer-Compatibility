@@ -99,6 +99,7 @@ RunAndGun Continued | [![url][steam]](https://steamcommunity.com/sharedfiles/fil
 Search and Destroy | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1467764609) [![url][repo]](https://github.com/rheirman/SearchAndDestroy)
 Signs and Comments | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2576219203) [![url][repo]](https://github.com/JTJutajoh/RimWorld.Signs)
 Simple Sidearms | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=927155256) [![url][repo]](https://github.com/PeteTimesSix/SimpleSidearms)
+Simple Stockpile Presets (Continued) | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2189006791)
 Simply More Bridges | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2012484790) [![url][repo]](https://github.com/emipa606/SimplyMoreBridges)
 Smarter Construction | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2202185773) [![url][repo]](https://github.com/dhultgren/rimworld-smarter-construction)
 Smart Farming | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2619652663) [![url][repo]](https://github.com/Owlchemist/smart-farming)
