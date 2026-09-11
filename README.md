@@ -118,6 +118,7 @@ Vanilla Animals Expanded - Caves | [![url][steam]](https://steamcommunity.com/sh
 Vanilla Animals Expanded - Endangered | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2366589898) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaAnimalsExpanded-Endangered)
 Vanilla Animals Expanded — Waste Animals | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2962126499) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaAnimalsExpanded-WasteAnimals)
 Vanilla Brewing Expanded | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=2186560858) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaBrewingExpanded)
+Vanilla Cooking Expanded | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2134308519)
 Vanilla Events Expanded | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1938420742) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaEventsExpanded)
 Vanilla Expanded Framework and other Vanilla Expanded mods | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2023507013) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaExpandedFramework)
 Vanilla Factions Expanded - Ancients | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2654846754) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaFactionsExpanded-Ancients)
