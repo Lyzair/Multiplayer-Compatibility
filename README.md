@@ -97,6 +97,7 @@ RPG Style Inventory | [![url][steam]](https://steamcommunity.com/sharedfiles/fil
 RunAndGun | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1204108550) [![url][repo]](https://github.com/rheirman/RunAndGun)
 RunAndGun Continued | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3562365100) [![url][repo]](https://github.com/MemeGoddess/RunAndGun)
 Search and Destroy | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1467764609) [![url][repo]](https://github.com/rheirman/SearchAndDestroy)
+Show Me Your Tools - Forked | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3774821567)
 Signs and Comments | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2576219203) [![url][repo]](https://github.com/JTJutajoh/RimWorld.Signs)
 Simple Sidearms | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=927155256) [![url][repo]](https://github.com/PeteTimesSix/SimpleSidearms)
 Simply More Bridges | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2012484790) [![url][repo]](https://github.com/emipa606/SimplyMoreBridges)
