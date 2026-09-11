@@ -1,0 +1,312 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using HarmonyLib;
+using Multiplayer.API;
+using Verse;
+
+namespace Multiplayer.Compat;
+
+/// <summary>Comforts by astryl</summary>
+/// <remarks>
+/// Gives every colonist a generated set of likes and dislikes (foods, apparel, a colour, a weapon
+/// class, recreation kinds) that feed a pile of custom <c>ThoughtWorker</c>s, a custom
+/// <c>Need</c>, and mood/mental-break hooks.
+/// <para>
+/// The generated preferences themselves are not saved: <c>PreferenceGenerator.Generate</c> rolls
+/// them inside a <c>Rand.PushState</c> seeded from the pawn's <c>thingIDNumber</c> and the result
+/// is kept in a client-local cache, so every client reproduces the same preferences without
+/// touching the shared random stream. What *is* saved is the <c>ComfortsShiftTracker</c> game
+/// component - the per-pawn preference drift and the player's manual edits - and the manual-edit
+/// half of it is written straight out of the editor window's buttons with no sync layer.
+/// </para>
+/// </remarks>
+/// <see href="https://steamcommunity.com/sharedfiles/filedetails/?id=3743625015"/>
+[MpCompatFor("astryl.comforts")]
+public class Comforts
+{
+    // Comforts.ComfortsShiftTracker, a singleton GameComponent. Looked up again on the receiving
+    // side rather than serialised, so the sync worker below needs its runtime type.
+    private static Type shiftTrackerType;
+
+    // Comforts.PrefOverride - the edited preference set the editor window hands to
+    // ComfortsShiftTracker.SetOverride. Plain public fields, no base class we can lean on, so it
+    // is serialised field by field. See SyncPrefOverride.
+    private static FieldInfo[] prefOverrideFields;
+
+    // Comforts.PreferenceUtility.InvalidateCache - see InvalidateCachePostfix.
+    private static MethodInfo invalidateCacheMethod;
+
+    public Comforts(ModContentPack mod)
+    {
+        shiftTrackerType = AccessTools.TypeByName("Comforts.ComfortsShiftTracker");
+        if (shiftTrackerType == null)
+        {
+            Log.Warning("MPCompat :: Comforts - could not find type Comforts.ComfortsShiftTracker, skipping the preference editor patches");
+            return;
+        }
+
+        invalidateCacheMethod = AccessTools.Method("Comforts.PreferenceUtility:InvalidateCache");
+        if (invalidateCacheMethod == null)
+        {
+            Log.Warning("MPCompat :: Comforts - could not find Comforts.PreferenceUtility:InvalidateCache, skipping the preference editor patches");
+            return;
+        }
+
+        MP.RegisterSyncWorker<GameComponent>(SyncShiftTracker, shiftTrackerType);
+
+        #region The preference editor window
+
+        // Dialog_EditComforts edits a client-local PrefOverride copy while it is open (that part
+        // needs no syncing) and commits it from three buttons in DoWindowContents:
+        //
+        //   Apply       -> ComfortsShiftTracker.SetOverride(work)
+        //   Reset       -> ComfortsShiftTracker.RemoveOverride(pawnId)
+        //   ClearShifts -> ComfortsShiftTracker.ClearShiftsFor(pawnId)
+        //
+        // All three write the game component that ExposeData scribes, and the override decides
+        // which preferences PreferenceUtility.Get hands to every PP_* ThoughtWorker - so an
+        // unsynced edit gives the editing player's colonist different thoughts, a different mood
+        // and a different mental-break roll from everyone else's copy of the same pawn.
+        //
+        // The window is not a sync target itself: each of these three is the method that actually
+        // mutates, and each takes its operand as an argument, so they sync as-is with no context.
+        // Nothing else in the mod calls them - the drift and grief hooks go through AddShift
+        // instead, which runs from simulation and is deliberately left alone.
+        if (TryResolvePrefOverrideFields())
+        {
+            MP.RegisterSyncWorker<object>(SyncPrefOverride, AccessTools.TypeByName("Comforts.PrefOverride"), shouldConstruct: true);
+            SyncAndInvalidate("SetOverride");
+        }
+
+        SyncAndInvalidate("RemoveOverride");
+        SyncAndInvalidate("ClearShiftsFor");
+
+        #endregion
+
+        #region Thought memory granted from the needs tab
+
+        // IsekaiBridge.RefreshLevel is called from PreferenceUtility.Get, and Get runs from the UI
+        // as well as from simulation - Need_Comforts.DrawOnGUI/ShowOnNeedList, the editor window
+        // and every tooltip built by PreferenceUtility go through it. RefreshLevel compares the
+        // pawn's Isekai Leveling level against prefs.isekaiLastLevel and, on an increase, grants
+        // the PP_LeveledUp memory through MemoryHelper.GainOrRenew.
+        //
+        // prefs.isekaiLastLevel lives in the client-local preference cache and is seeded by
+        // whichever call to Get happens first on that client, so whether the memory is granted at
+        // all depends on who had the pawn's needs tab open across the level-up. A thought memory
+        // is saved state, which makes this a desync rather than a cosmetic difference.
+        //
+        // There is no way to make the grant deterministic from out here - the trigger is a field
+        // in a per-client cache, not anything shared - so the bridge is turned off in multiplayer.
+        // The only thing lost is that one mood memory, and only for players who also run Isekai
+        // Leveling; the "gain levels" want still shows and still counts in the Comforts need.
+        var refreshLevelMethod = AccessTools.Method("Comforts.IsekaiBridge:RefreshLevel");
+        if (refreshLevelMethod == null)
+            Log.Warning("MPCompat :: Comforts - could not find Comforts.IsekaiBridge:RefreshLevel, skipping");
+        else
+            MpCompat.harmony.Patch(refreshLevelMethod,
+                prefix: new HarmonyMethod(typeof(Comforts), nameof(DisableInMultiplayerPrefix)));
+
+        #endregion
+
+        #region Not patched
+
+        // Left deliberately unpatched: ComfortsMod.Settings is per client and is read from
+        // simulation rather than only from the settings window.
+        //
+        // techLevelLock, genderLockMode, quirksEnabled and maxQuirks all feed
+        // PreferenceGenerator.Generate, which is what fills the preference cache - so two players
+        // on different settings generate different likes for the same pawn and therefore get
+        // different PP_* thoughts out of the same save. positiveOnly gates the branch in
+        // Patch_Thing_Ingested that strips the vanilla "ate food" memories and adds
+        // PP_AteDislikedFood, and maxComforts caps PreferenceUtility.ActiveCats, which reaches
+        // Need_Comforts.NeedInterval through BuildIcons and ends up as the need's saved CurLevel.
+        //
+        // The settings are not part of the save and there is no single entry point that could
+        // stand in for them, so until the mod reads them through shared state every player in a
+        // session has to be on identical Comforts settings.
+
+        #endregion
+    }
+
+    /// <summary>
+    /// Registers one <c>ComfortsShiftTracker</c> mutator for syncing and hangs the cache drop off
+    /// it, warning instead of throwing if it is missing - a wrong AccessTools string would
+    /// otherwise be a startup exception in every session.
+    /// </summary>
+    private static void SyncAndInvalidate(string methodName)
+    {
+        var method = AccessTools.DeclaredMethod(shiftTrackerType, methodName);
+
+        if (method == null)
+        {
+            Log.Warning($"MPCompat :: Comforts - could not find ComfortsShiftTracker:{methodName}, skipping");
+            return;
+        }
+
+        MP.RegisterSyncMethod(method);
+
+        // The editor window drops the edited pawn out of PreferenceUtility's cache itself, but it
+        // only does so on the client that pressed the button - everyone else would keep serving
+        // the pre-edit preferences to the ThoughtWorkers until something else invalidated them.
+        //
+        // The postfix clears the whole cache rather than the one pawn, because that needs no
+        // argument and so does not depend on the mod's parameter names, and because it is cheap
+        // and deterministic: every entry is regenerated on demand from the same seeded roll. It
+        // also runs on the issuing client, where MP's transpiler skipped the method body, which
+        // is harmless - dropping a cache twice costs nothing.
+        MpCompat.harmony.Patch(method,
+            postfix: new HarmonyMethod(typeof(Comforts), nameof(InvalidateCachePostfix)));
+    }
+
+    /// <summary>
+    /// Resolves every field of <c>PrefOverride</c> up front. All or nothing: if one is missing or
+    /// has a type the sync worker cannot write, the override sync is skipped entirely rather than
+    /// shipping a half-serialised preference set.
+    /// </summary>
+    private static bool TryResolvePrefOverrideFields()
+    {
+        var type = AccessTools.TypeByName("Comforts.PrefOverride");
+
+        if (type == null)
+        {
+            Log.Warning("MPCompat :: Comforts - could not find type Comforts.PrefOverride, skipping the preference override sync");
+            return false;
+        }
+
+        var names = new[]
+        {
+            "pawnId",
+            "likedFoods",
+            "dislikedFood",
+            "likedApparel",
+            "hasColor",
+            "colorR",
+            "colorG",
+            "colorB",
+            "likedColorLabel",
+            "colorFromIdeology",
+            "hasWeaponPref",
+            "prefersMelee",
+            "strongClassPref",
+            "weaponSpecific",
+            "likedWeapons",
+            "likedJoyKinds",
+            "lovesNature",
+            "lovesPreaching",
+            "wantsRole",
+            "wantsLevels",
+            "wantsFineLoot",
+            "quirks",
+        };
+
+        var fields = new FieldInfo[names.Length];
+
+        for (var i = 0; i < names.Length; i++)
+        {
+            var field = AccessTools.Field(type, names[i]);
+
+            if (field == null)
+            {
+                Log.Warning($"MPCompat :: Comforts - could not find Comforts.PrefOverride:{names[i]}, skipping the preference override sync");
+                return false;
+            }
+
+            if (field.FieldType != typeof(int) && field.FieldType != typeof(float) &&
+                field.FieldType != typeof(bool) && field.FieldType != typeof(string) &&
+                field.FieldType != typeof(List<string>))
+            {
+                Log.Warning($"MPCompat :: Comforts - Comforts.PrefOverride:{names[i]} has unexpected type {field.FieldType}, skipping the preference override sync");
+                return false;
+            }
+
+            fields[i] = field;
+        }
+
+        prefOverrideFields = fields;
+        return true;
+    }
+
+    private static bool DisableInMultiplayerPrefix() => !MP.IsInMultiplayer;
+
+    private static void InvalidateCachePostfix() => invalidateCacheMethod.Invoke(null, Array.Empty<object>());
+
+    private static void SyncShiftTracker(SyncWorker sync, ref GameComponent comp)
+    {
+        // Singleton, so there is nothing to write - the reader looks it up again.
+        if (!sync.isWriting)
+            comp = Current.Game?.components?.FirstOrDefault(c => c.GetType() == shiftTrackerType);
+    }
+
+    // MP constructs the instance for us (shouldConstruct), which runs PrefOverride's own field
+    // initialisers, so every list field is non-null before this is called.
+    private static void SyncPrefOverride(SyncWorker sync, ref object obj)
+    {
+        foreach (var field in prefOverrideFields)
+        {
+            if (field.FieldType == typeof(int))
+            {
+                if (sync.isWriting)
+                    sync.Write((int)field.GetValue(obj));
+                else
+                    field.SetValue(obj, sync.Read<int>());
+            }
+            else if (field.FieldType == typeof(float))
+            {
+                if (sync.isWriting)
+                    sync.Write((float)field.GetValue(obj));
+                else
+                    field.SetValue(obj, sync.Read<float>());
+            }
+            else if (field.FieldType == typeof(bool))
+            {
+                if (sync.isWriting)
+                    sync.Write((bool)field.GetValue(obj));
+                else
+                    field.SetValue(obj, sync.Read<bool>());
+            }
+            else if (field.FieldType == typeof(string))
+            {
+                // The mod treats null and empty the same everywhere it reads these (dislikedFood
+                // and likedColorLabel both go through NullOrEmpty checks), so an empty string
+                // stands in for null on the wire and is turned back into null on arrival.
+                if (sync.isWriting)
+                {
+                    sync.Write((string)field.GetValue(obj) ?? string.Empty);
+                }
+                else
+                {
+                    var text = sync.Read<string>();
+                    field.SetValue(obj, string.IsNullOrEmpty(text) ? null : text);
+                }
+            }
+            else
+            {
+                // Written as a length plus the entries rather than as a List<string>, so the
+                // serialisation does not depend on MP's collection support for a type it only
+                // ever sees through this worker.
+                if (sync.isWriting)
+                {
+                    var list = (List<string>)field.GetValue(obj);
+                    sync.Write(list?.Count ?? 0);
+
+                    if (list != null)
+                        foreach (var entry in list)
+                            sync.Write(entry ?? string.Empty);
+                }
+                else
+                {
+                    var count = sync.Read<int>();
+                    var list = new List<string>(count);
+
+                    for (var i = 0; i < count; i++)
+                        list.Add(sync.Read<string>());
+
+                    field.SetValue(obj, list);
+                }
+            }
+        }
+    }
+}
