@@ -61,6 +61,7 @@ Genetic Rim | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails
 Giddy-Up 2 | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2934245647) [![url][repo]](https://github.com/Owlchemist/GiddyUp2)
 Grazing Lands | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1770268130) [![url][repo]](https://github.com/catgirlfighter/RimWorld_GrazingLands)
 Healer Mech Serum Choice | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2714095848) [![url][repo]](https://github.com/XT-0xFF/HealerMechSerumChoice)
+Itemization Overhaul - Core | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3741866746)
 Immortals | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1984905966) 
 LightsOut | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2584269293) [![url][repo]](https://github.com/NathanIkola/LightsOut)
 Medical Tab | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=715565817) [![url][repo]](https://github.com/fluffy-mods/MedicalTab)
