@@ -93,6 +93,7 @@ Rim-Effect: Extended Cut | [![url][steam]](https://steamcommunity.com/sharedfile
 RimFridge | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1180721235) [![url][repo]](https://github.com/KiameV/rimworld-rimfridge)
 RimImmortal-Core | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3296476341)
 Rimsential - Spaceports | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2663999215) [![url][repo]](https://github.com/SomewhereOutInSpace/Rimworld-Spaceports)
+RimSiege | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3760658038)
 RPG Style Inventory | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1561221991) [![url][repo]](https://github.com/SandyTheGreat/RPG-Style-Inventory)
 RunAndGun | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1204108550) [![url][repo]](https://github.com/rheirman/RunAndGun)
 RunAndGun Continued | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3562365100) [![url][repo]](https://github.com/MemeGoddess/RunAndGun)
