@@ -78,6 +78,7 @@ Pharmacist | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/
 Pick Up And Haul | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1279012058) [![url][repo]](https://github.com/Mehni/PickUpAndHaul/)
 Pocket Sand | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2226330302) 
 PokéWorld | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2652029657) [![url][repo]](https://github.com/Gargamiel/PokeWorld)
+Popup Framework | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3654537815)
 PowerSwitch | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=717632155) [![url][repo]](https://github.com/HaploX1/RimWorld-PowerSwitch)
 Prison Commons | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=2630896782) 
 Processor Framework | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=2633514537) [![url][repo]](https://github.com/Syrchalis/ProcessorFramework)
