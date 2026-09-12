@@ -60,6 +60,7 @@ Gene Ripper | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails
 Genetic Rim | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1113137502) [![url][repo]](https://github.com/juanosarg/GeneticRim)
 Giddy-Up 2 | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2934245647) [![url][repo]](https://github.com/Owlchemist/GiddyUp2)
 Grazing Lands | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1770268130) [![url][repo]](https://github.com/catgirlfighter/RimWorld_GrazingLands)
+Haul Explicitly Reborn | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3556245703) [![url][repo]](https://github.com/Keahuy/HaulExplicitlyReborn)
 Healer Mech Serum Choice | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2714095848) [![url][repo]](https://github.com/XT-0xFF/HealerMechSerumChoice)
 Immortals | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1984905966) 
 LightsOut | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2584269293) [![url][repo]](https://github.com/NathanIkola/LightsOut)
