@@ -20,7 +20,11 @@ namespace Multiplayer.Compat
 
         public VanillaFishingExpanded(ModContentPack mod)
         {
-            // RNG fix
+            // RNG fix. JobDriver_Fish only exists in the non-Odyssey build, for the same reason
+            // the gizmo block below is guarded - so check for it rather than let PatchingUtilities
+            // log "the type does not exist" and "the method does not exist" on every startup of
+            // every game that has the DLC.
+            if (AccessTools.TypeByName("VCE_Fishing.JobDriver_Fish") != null)
             {
                 PatchingUtilities.PatchSystemRandCtor("VCE_Fishing.JobDriver_Fish", false);
                 PatchingUtilities.PatchPushPopRand("VCE_Fishing.JobDriver_Fish:SelectFishToCatch");
