@@ -61,9 +61,10 @@ namespace Multiplayer.Compat
                 {
                     // (Re)generates data
                     MP.RegisterSyncMethod(typeof(RoyaltyTabWorker_Hierarchy), nameof(RoyaltyTabWorker_Hierarchy.Notify_Open));
-                    // Invite pawn
+                    // Invite pawn - the option's display class now captures the row's title as well,
+                    // so the pawn sits one extra level up the CS$<>8__locals chain
                     MpCompat.RegisterLambdaDelegate(typeof(RoyaltyTabWorker_Hierarchy), nameof(RoyaltyTabWorker_Hierarchy.DoMainSection), 1)[0]
-                        .TransformField("CS$<>8__locals1/pawn", Serializer.New<Pawn, int>(WriteRoyalPawn, ReadRoyalPawn));
+                        .TransformField("CS$<>8__locals2/CS$<>8__locals1/pawn", Serializer.New<Pawn, int>(WriteRoyalPawn, ReadRoyalPawn));
                 });
 
                 // Syncing adding/removing honors
