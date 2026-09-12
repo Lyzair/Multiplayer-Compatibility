@@ -32,6 +32,30 @@ namespace Multiplayer.Compat
             }
 
             MP.RegisterSyncMethod(commitMethod);
+
+            // SeedRerollData.Reset(int tileId) is the other half of the same dictionary and was
+            // missed. Two buttons call it: the reroll window's PreClose takes this branch whenever
+            // the player leaves the window on the tile's original seed, and the world toolbar has a
+            // dedicated undo button (ButtonRerollMapUndo) for it. Either one removes the entry on
+            // the clicking client alone, so a tile that every client had agreed to reroll goes back
+            // to its original seed for one of them - the same divergent terrain as an unsynced
+            // Commit, reached from the opposite direction.
+            var resetMethod = AccessTools.Method("MapPreview.SeedRerollData:Reset", new[] { typeof(int) });
+            if (resetMethod == null)
+            {
+                Log.Warning("MPCompat :: MapPreview - could not find SeedRerollData.Reset method, the reroll undo will not be synced");
+                return;
+            }
+
+            MP.RegisterSyncMethod(resetMethod);
+
+            // Still unsynced on purpose: MapSeedRerollWindow.TryAddElement calls the three-argument
+            // Commit(tileId, seed, notifyWorldChanged: false) once per preview tile it generates,
+            // because the map generator it runs to build the preview reads the tile's seed back out
+            // of this same component. Those writes are scratch state that PreClose overwrites with
+            // a synced Commit or Reset before the window is gone, and syncing them would put one
+            // command on the wire per preview thumbnail. The window therefore leaves the component
+            // holding a client-local value while it is open.
         }
     }
 }
