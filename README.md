@@ -51,6 +51,7 @@ Dubs Mint Menus | [![url][steam]](https://steamcommunity.com/sharedfiles/filedet
 Dubs Mint Minimap | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1662119905) 
 Dubs Paint Shop | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1579516669) 
 Eccentric Tech - Fusion Power | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2742125879) 
+Elosth's Macromanagement | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3737251173)
 Enhanced Vat Learning | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2908453851) [![url][repo]](https://github.com/SmArtKar/EnhancedVatLearning)
 Extended Bioengineering for VFE Insectoids | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2706534548) 
 Fertile Fields | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2012735237) 
