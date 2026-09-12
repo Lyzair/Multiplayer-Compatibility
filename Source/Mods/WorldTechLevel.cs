@@ -20,14 +20,18 @@ namespace Multiplayer.Compat
     // other client keeps generating content against the old value, an immediate and severe desync.
     //
     // SetLevel is declared as a local function inside FillTab_Postfix but is captured as a
-    // FloatMenuOption delegate closing over the loop variable `value` (and `prevLevel`), so the
-    // compiler lifts it into a display-class instance method rather than a plain static/private
-    // method - same shape as a captured lambda, needs RegisterLambdaDelegate not
-    // RegisterLambdaMethod. Confirmed via `ilspycmd -il` against the built
-    // 1.6/Lunar/Components/WorldTechLevel.dll: the method is
-    // `Patch_WITab_Planet+<>c__DisplayClass1_0::'<FillTab_Postfix>g__SetLevel|0'` - ordinal 0,
-    // IL-verified (the `g__` prefix marks it as a lifted local function rather than an anonymous
-    // lambda, but MpMethodUtil.GetLambda/RegisterLambdaDelegate resolve both shapes the same way).
+    // FloatMenuOption delegate closing over the loop variable `value`, so the compiler lifts it
+    // into a display-class instance method: `Patch_WITab_Planet+<>c__DisplayClass1_0::
+    // '<FillTab_Postfix>g__SetLevel|0'`. It has to travel as a delegate rather than a method,
+    // because `value` is the captured state that says which tech level was picked.
+    //
+    // A lifted local function is NOT reachable by lambda ordinal: GetLambda matches the anonymous
+    // `<Parent>b__` form, while a local function is named `<Parent>g__Name|` and has its own
+    // resolver, GetLocalFunc. Registering it as a lambda threw "Couldn't find lambda 0" at load,
+    // which meant the mod was not synced at all. Both the display class's numeric id and the
+    // trailing ordinal come from the compiler's method debug id and shift between builds, so
+    // neither is spelled out here - the method is resolved by the local function's source name and
+    // its declaring type read back off the result.
     [MpCompatFor("m00nl1ght.WorldTechLevel")]
     public class WorldTechLevel
     {
@@ -40,8 +44,14 @@ namespace Multiplayer.Compat
                 return;
             }
 
-            // 0 = SetLevel, the FloatMenuOption action that writes Current.Game.TechLevel().WorldTechLevel.
-            MpCompat.RegisterLambdaDelegate(type, "FillTab_Postfix", 0);
+            var setLevel = MpMethodUtil.GetLocalFunc(type, "FillTab_Postfix", localFunc: "SetLevel");
+            if (setLevel == null)
+            {
+                Log.Warning("MPCompat :: WorldTechLevel - could not find the SetLevel local function in FillTab_Postfix, the world tech level will not be synced");
+                return;
+            }
+
+            MP.RegisterSyncDelegate(type, setLevel.DeclaringType.Name, setLevel.Name);
         }
     }
 }
