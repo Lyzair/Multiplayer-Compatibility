@@ -21,7 +21,19 @@ namespace Multiplayer.Compat
         public HandyLantern(ModContentPack mod)
         {
             var type = AccessTools.TypeByName("Handy_Lantern.HL_Gizmos_powerswitch");
-            var methods = MpMethodUtil.GetLambda(type, null, MethodType.Constructor, null, 0, 1, 2);
+            // The constructor takes the comp, and DeclaredConstructor treats a null argument list
+            // as "no parameters" - so leaving it out looked for a parameterless constructor that
+            // does not exist, and the patch threw "Couldn't find parent method (Constructor)" at
+            // load rather than syncing anything.
+            var compType = AccessTools.TypeByName("Handy_Lantern.HL_Comp_LanternLight");
+
+            if (type == null || compType == null)
+            {
+                Log.Warning("MPCompat :: Handy Lantern - could not find HL_Gizmos_powerswitch or HL_Comp_LanternLight, the power switch will not be synced");
+                return;
+            }
+
+            var methods = MpMethodUtil.GetLambda(type, null, MethodType.Constructor, [compType], 0, 1, 2);
             foreach (var method in methods)
                 MP.RegisterSyncDelegate(type, method.DeclaringType!.Name, method.Name).SetContext(SyncContext.MapSelected);
         }
