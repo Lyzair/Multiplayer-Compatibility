@@ -24,15 +24,16 @@ namespace Multiplayer.Compat
 
             MP.RegisterSyncMethod(builderCompType, "ToggleSkilled");
 
-            // ToggleCommand.RightClickFloatMenuOptions's lambda closes over a "selected"
-            // local (List<object> built from Find.Selector.SelectedObjects), so the
-            // compiler emits it into a numbered <>c__DisplayClassN, not the shared
-            // non-capturing <>c cache the old TypeByName("...+<>c") lookup assumed.
-            // MpMethodUtil finds it by ordinal (robust to that number shifting between
-            // builds) and RegisterLambdaDelegate syncs it as a delegate, so the captured
-            // selection is serialized instead of lost when the target is reconstructed on
-            // other clients.
-            MpCompat.RegisterLambdaDelegate(toggleCommandType, "RightClickFloatMenuOptions", MethodType.Getter, 0)[0]
+            // ToggleCommand.RightClickFloatMenuOptions declares two lambdas, and the one to
+            // sync is ordinal 1, not 0. Ordinal 0 is the predicate passed to
+            // SelectedObjects.FindAll(o => typeof(ThingWithComps).IsAssignableFrom(o.GetType())):
+            // it captures nothing, so the compiler puts it on the shared <>c cache, and
+            // syncing it threw a NullReferenceException on o.GetType() as soon as a command
+            // was replayed. Ordinal 1 is the action handed to getFloatingOptions, which closes
+            // over the "selected" local, so the compiler emits it into a numbered
+            // <>c__DisplayClassN and RegisterLambdaDelegate serializes that captured selection
+            // instead of losing it when the target is reconstructed on other clients.
+            MpCompat.RegisterLambdaDelegate(toggleCommandType, "RightClickFloatMenuOptions", MethodType.Getter, 1)[0]
                 .SetContext(SyncContext.MapSelected)
                 .CancelIfNoSelectedMapObjects();
 
