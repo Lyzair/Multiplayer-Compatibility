@@ -1,3 +1,8 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
 using HarmonyLib;
 using Multiplayer.API;
 using Verse;
@@ -49,6 +54,27 @@ namespace Multiplayer.Compat
     // FloatMenuOption delegates - the same "one layer down" shape documented for Empire's
     // WorldObjectComp_SettlementPrisoners, out of this pass's Command_Action/Command_Toggle
     // scope.
+    //
+    // The pawn cache (BigAndSmallCache / HumanoidPawnScaler / BSCache) was also a source of
+    // desyncs. Regenerating a cache schedules BSCache.DelayedUpdate, which mutates game state
+    // (adds hediffs, removes relations, transforms genes), and several things made those
+    // regenerations differ between peers:
+    // - BS.Tick is a static counter incremented by GameComponentTick and never reset, so the
+    //   100-tick SlowUpdate and every scheduled update fire at different game ticks on a
+    //   process that has run other games or ticks before (the host) than on one that just
+    //   loaded (a joining or resyncing client).
+    // - SlowUpdate refills its static refresh queue from HumanoidPawnScaler.Cache, a
+    //   ConcurrentDictionary keyed by Pawn whose contents include pawns only touched by one
+    //   peer's UI and whose order depends on object hash codes.
+    // - FinalizeInit schedules a forced regeneration of every pawn, so a peer that loads (a
+    //   client joining or resyncing) runs DelayedUpdate for everyone while the host does not.
+    // - Caches first touched from the UI (drawing, tooltips, inspect panes) schedule
+    //   regenerations and delayed updates on that peer only.
+    // - The static queues survive returning to the main menu and starting another game.
+    // In multiplayer: BS.Tick follows the game tick, the refresh queue is filled with the
+    // spawned pawns ordered by id, updates are only scheduled from inside the simulation (not
+    // from the interface, nor while a game is loading, which covers FinalizeInit), and the
+    // static queues are cleared when a new game component is made.
     [MpCompatFor("RedMattis.BetterPrerequisites")]
     public class BigSmallFramework
     {
@@ -62,6 +88,7 @@ namespace Multiplayer.Compat
             PatchCancelHediffGizmos();
             PatchAutoPregnancy();
             PatchDraftGizmos();
+            PatchCacheDeterminism();
         }
 
         private static void PatchCancelHediffGizmos()
@@ -105,6 +132,120 @@ namespace Multiplayer.Compat
             MpCompat.RegisterLambdaDelegate(type, "AddCoverGizmo", 1);
             MpCompat.RegisterLambdaDelegate(type, "AddHuntGizmo", 3);
             MpCompat.RegisterLambdaDelegate(type, "AddAIControlGizmo", 1);
+        }
+
+        private static FieldInfo schedulePostUpdateField;
+        private static FieldInfo scheduleFullUpdateField;
+        private static FieldInfo refreshQueueField;
+        private static FieldInfo currentlyQueuedField;
+        private static FieldInfo queuedJobsField;
+        private static Func<int> getBsTick;
+        private static Action<int> setBsTick;
+        private static FieldInfo currentLongEventField;
+
+        private static void PatchCacheDeterminism()
+        {
+            var componentType = AccessTools.TypeByName("BigAndSmall.BigAndSmallCache");
+            var bsType = AccessTools.TypeByName("BigAndSmall.BS");
+            var cacheType = AccessTools.TypeByName("BigAndSmall.BSCache");
+            var scalerType = AccessTools.TypeByName("BigAndSmall.HumanoidPawnScaler");
+            if (componentType == null || bsType == null || cacheType == null || scalerType == null)
+            {
+                Log.Warning("MPCompat :: BigSmallFramework - could not find the pawn cache types, skipping cache determinism patches");
+                return;
+            }
+
+            schedulePostUpdateField = AccessTools.Field(componentType, "schedulePostUpdate");
+            scheduleFullUpdateField = AccessTools.Field(componentType, "scheduleFullUpdate");
+            refreshQueueField = AccessTools.Field(componentType, "refreshQueue");
+            currentlyQueuedField = AccessTools.Field(componentType, "currentlyQueued");
+            queuedJobsField = AccessTools.Field(componentType, "queuedJobs");
+            getBsTick = AccessTools.MethodDelegate<Func<int>>(AccessTools.PropertyGetter(bsType, "Tick"));
+            setBsTick = AccessTools.MethodDelegate<Action<int>>(AccessTools.Method(bsType, "SetTick"));
+            currentLongEventField = AccessTools.Field(typeof(LongEventHandler), "currentEvent");
+
+            var harmony = MpCompat.harmony;
+            harmony.Patch(AccessTools.Constructor(componentType, new[] { typeof(Game) }),
+                postfix: new HarmonyMethod(typeof(BigSmallFramework), nameof(PostNewCacheComponent)));
+            harmony.Patch(AccessTools.DeclaredMethod(componentType, "GameComponentTick"),
+                prefix: new HarmonyMethod(typeof(BigSmallFramework), nameof(PreCacheTick)));
+            harmony.Patch(AccessTools.DeclaredMethod(componentType, "SlowUpdate"),
+                prefix: new HarmonyMethod(typeof(BigSmallFramework), nameof(PreSlowUpdate)));
+            harmony.Patch(AccessTools.DeclaredMethod(cacheType, "ScheduleUpdate"),
+                prefix: new HarmonyMethod(typeof(BigSmallFramework), nameof(AllowScheduling)));
+            harmony.Patch(AccessTools.DeclaredMethod(scalerType, "ShedueleForceRegenerate"),
+                prefix: new HarmonyMethod(typeof(BigSmallFramework), nameof(AllowScheduling)));
+        }
+
+        private static void PostNewCacheComponent()
+        {
+            if (!MP.IsInMultiplayer)
+                return;
+
+            (schedulePostUpdateField?.GetValue(null) as IDictionary)?.Clear();
+            (scheduleFullUpdateField?.GetValue(null) as IDictionary)?.Clear();
+            (refreshQueueField?.GetValue(null) as Queue<Pawn>)?.Clear();
+            currentlyQueuedField?.FieldType.GetMethod("Clear")?.Invoke(currentlyQueuedField.GetValue(null), Array.Empty<object>());
+            queuedJobsField?.FieldType.GetMethod("Clear")?.Invoke(queuedJobsField.GetValue(null), Array.Empty<object>());
+        }
+
+        private static void PreCacheTick()
+        {
+            if (!MP.IsInMultiplayer)
+                return;
+
+            var target = Find.TickManager.TicksGame - 1;
+            var delta = target - getBsTick();
+            if (delta == 0)
+                return;
+
+            RebaseSchedule(schedulePostUpdateField, delta);
+            RebaseSchedule(scheduleFullUpdateField, delta);
+            setBsTick(target);
+        }
+
+        private static void RebaseSchedule(FieldInfo field, int delta)
+        {
+            if (field?.GetValue(null) is not IDictionary schedule || schedule.Count == 0)
+                return;
+
+            var entries = schedule.Cast<DictionaryEntry>().ToList();
+            schedule.Clear();
+            foreach (var entry in entries)
+                schedule[(int)entry.Key + delta] = entry.Value;
+        }
+
+        private static void PreSlowUpdate()
+        {
+            if (!MP.IsInMultiplayer)
+                return;
+
+            if (refreshQueueField?.GetValue(null) is not Queue<Pawn> queue || queue.Count > 0)
+                return;
+
+            var pawns = Find.Maps
+                .SelectMany(map => map.mapPawns.AllPawnsSpawned)
+                .OrderBy(pawn => pawn.thingIDNumber)
+                .ToList();
+
+            if (pawns.Count == 0)
+            {
+                queue.Enqueue(null);
+                return;
+            }
+
+            foreach (var pawn in pawns)
+                queue.Enqueue(pawn);
+        }
+
+        private static bool AllowScheduling()
+        {
+            if (!MP.IsInMultiplayer)
+                return true;
+
+            return !MP.InInterface
+                   && Current.ProgramState == ProgramState.Playing
+                   && currentLongEventField?.GetValue(null) == null;
         }
     }
 }
