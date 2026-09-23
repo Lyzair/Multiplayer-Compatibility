@@ -68,13 +68,17 @@ namespace Multiplayer.Compat
     //   peer's UI and whose order depends on object hash codes.
     // - FinalizeInit schedules a forced regeneration of every pawn, so a peer that loads (a
     //   client joining or resyncing) runs DelayedUpdate for everyone while the host does not.
+    //   The regeneration itself is still needed there, since unsaved cache fields such as
+    //   romanceTags (read by Pawn_RelationsTracker.CompatibilityWith, and through it by
+    //   social interaction weights) are empty until the cache is regenerated.
     // - Caches first touched from the UI (drawing, tooltips, inspect panes) schedule
     //   regenerations and delayed updates on that peer only.
     // - The static queues survive returning to the main menu and starting another game.
     // In multiplayer: BS.Tick follows the game tick, the refresh queue is filled with the
     // spawned pawns ordered by id, updates are only scheduled from inside the simulation (not
-    // from the interface, nor while a game is loading, which covers FinalizeInit), and the
-    // static queues are cleared when a new game component is made.
+    // from the interface, nor while a game is loading, which covers FinalizeInit), every cache
+    // is regenerated synchronously at the end of FinalizeInit instead, and the static queues
+    // are cleared when a new game component is made.
     [MpCompatFor("RedMattis.BetterPrerequisites")]
     public class BigSmallFramework
     {
@@ -142,6 +146,7 @@ namespace Multiplayer.Compat
         private static Func<int> getBsTick;
         private static Action<int> setBsTick;
         private static FieldInfo currentLongEventField;
+        private static MethodInfo getCacheMethod;
 
         private static void PatchCacheDeterminism()
         {
@@ -163,6 +168,8 @@ namespace Multiplayer.Compat
             getBsTick = AccessTools.MethodDelegate<Func<int>>(AccessTools.PropertyGetter(bsType, "Tick"));
             setBsTick = AccessTools.MethodDelegate<Action<int>>(AccessTools.Method(bsType, "SetTick"));
             currentLongEventField = AccessTools.Field(typeof(LongEventHandler), "currentEvent");
+            getCacheMethod = AccessTools.Method(scalerType, "GetCache",
+                new[] { typeof(Pawn), typeof(bool), typeof(bool), typeof(int), typeof(bool) });
 
             var harmony = MpCompat.harmony;
             harmony.Patch(AccessTools.Constructor(componentType, new[] { typeof(Game) }),
@@ -171,6 +178,8 @@ namespace Multiplayer.Compat
                 prefix: new HarmonyMethod(typeof(BigSmallFramework), nameof(PreCacheTick)));
             harmony.Patch(AccessTools.DeclaredMethod(componentType, "SlowUpdate"),
                 prefix: new HarmonyMethod(typeof(BigSmallFramework), nameof(PreSlowUpdate)));
+            harmony.Patch(AccessTools.DeclaredMethod(componentType, "FinalizeInit"),
+                postfix: new HarmonyMethod(typeof(BigSmallFramework), nameof(PostFinalizeInit)));
             harmony.Patch(AccessTools.DeclaredMethod(cacheType, "ScheduleUpdate"),
                 prefix: new HarmonyMethod(typeof(BigSmallFramework), nameof(AllowScheduling)));
             harmony.Patch(AccessTools.DeclaredMethod(scalerType, "ShedueleForceRegenerate"),
@@ -236,6 +245,15 @@ namespace Multiplayer.Compat
 
             foreach (var pawn in pawns)
                 queue.Enqueue(pawn);
+        }
+
+        private static void PostFinalizeInit()
+        {
+            if (!MP.IsInMultiplayer || getCacheMethod == null)
+                return;
+
+            foreach (var pawn in RimWorld.PawnsFinder.All_AliveOrDead.Where(p => p != null && !p.Discarded && !p.Destroyed).ToList())
+                getCacheMethod.Invoke(null, new object[] { pawn, true, true, -1, false });
         }
 
         private static bool AllowScheduling()
