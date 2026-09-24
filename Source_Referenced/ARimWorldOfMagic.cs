@@ -1205,7 +1205,7 @@ public class ARimWorldOfMagic
             }
         }
 
-        if (patchedCount != expectedPatches)
+        if (patchedCount != expectedPatches && patchedCount != 0)
         {
             var name = (baseMethod.DeclaringType?.Namespace).NullOrEmpty() ? baseMethod.Name : $"{baseMethod.DeclaringType!.Name}:{baseMethod.Name}";
             Log.Warning($"Patched incorrect number of TM_Calc.GetSpriteArea calls (patched {patchedCount}, expected {expectedPatches}) for method {name}");
