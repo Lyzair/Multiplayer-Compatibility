@@ -254,9 +254,15 @@ public class ARimWorldOfMagic
             var lambda = MpMethodUtil.GetLambda(typeof(JobDriver_PortalDestination), nameof(JobDriver_PortalDestination.ChooseWorldTarget), lambdaOrdinal: 1);
             portalDestinationInnerClassThisField = AccessTools.FieldRefAccess<JobDriver_PortalDestination>(lambda.DeclaringType, "<>4__this");
 
-            // Building itself
-            lambda = MpMethodUtil.GetLambda(typeof(Building_TMPortal), nameof(Building.GetFloatMenuOptions), lambdaOrdinal: 0);
+            // Building itself - the "select portal destination" option. Found by the job it starts rather than
+            // by lambda ordinal, as the ordinal differs between optimized and unoptimized builds of the mod.
+            var portalDestinationField = AccessTools.DeclaredField(typeof(TorannMagicDefOf), nameof(TorannMagicDefOf.PortalDestination));
+            lambda = typeof(Building_TMPortal).GetNestedTypes(AccessTools.all)
+                .SelectMany(t => t.GetDeclaredMethods())
+                .Where(m => m.Name.StartsWith($"<{nameof(Building.GetFloatMenuOptions)}>b__"))
+                .Single(m => PatchProcessor.ReadMethodBody(m).Any(x => Equals(x.Value, portalDestinationField)));
             portalBuildingInnerClassThisField = AccessTools.FieldRefAccess<Building_TMPortal>(lambda.DeclaringType, "<>4__this");
+            MpCompat.harmony.Patch(lambda, prefix: new HarmonyMethod(MpMethodUtil.MethodOf(PreStartChoosingDestinationJob)));
         }
 
         #endregion
@@ -568,7 +574,6 @@ public class ARimWorldOfMagic
     // which then opens world map and requires you to select a destination. In MP,
     // this is rather inconvenient. Skip the job entirely and just let the player pick.
 
-    [MpCompatPrefix(typeof(Building_TMPortal), nameof(Building_TMPortal.GetFloatMenuOptions), 0)]
     private static bool PreStartChoosingDestinationJob(Pawn ___myPawn, object __instance)
     {
         if (!MP.IsInMultiplayer)
@@ -678,22 +683,6 @@ public class ARimWorldOfMagic
         return false;
     }
 
-    private static bool ReplacedGlobalLevelUpMagicButton(Rect rect, string label, bool drawBackground, bool doMouseoverSound, bool active, TextAnchor? overrideTextAnchor,
-        CompAbilityUserMagic compMagic, List<MagicPowerSkill>.Enumerator clarityEnumerator, List<MagicPowerSkill>.Enumerator focusEnumerator, List<MagicPowerSkill>.Enumerator spiritEnumerator)
-    {
-        List<MagicPowerSkill>.Enumerator target;
-        if (clarityEnumerator.Current != null)
-            target = clarityEnumerator;
-        else if (focusEnumerator.Current != null)
-            target = focusEnumerator;
-        else if (spiritEnumerator.Current != null)
-            target = spiritEnumerator;
-        // Shouldn't happen
-        else
-            return false;
-
-        return ReplacedLevelUpMagicButton(rect, label, drawBackground, doMouseoverSound, active, overrideTextAnchor, compMagic, null, target);
-    }
 
     #endregion
 
@@ -765,24 +754,6 @@ public class ARimWorldOfMagic
         return false;
     }
 
-    private static bool ReplacedGlobalLevelUpMightButton(Rect rect, string label, bool drawBackground, bool doMouseoverSound, bool active, TextAnchor? overrideTextAnchor,
-        CompAbilityUserMight compMight, List<MightPowerSkill>.Enumerator fitnessEnumerator, List<MightPowerSkill>.Enumerator coordinationEnumerator, List<MightPowerSkill>.Enumerator strengthEnumerator, List<MightPowerSkill>.Enumerator enduranceEnumerator)
-    {
-        List<MightPowerSkill>.Enumerator target;
-        if (fitnessEnumerator.Current != null)
-            target = fitnessEnumerator;
-        else if (coordinationEnumerator.Current != null)
-            target = coordinationEnumerator;
-        else if (strengthEnumerator.Current != null)
-            target = strengthEnumerator;
-        else if (enduranceEnumerator.Current != null)
-            target = enduranceEnumerator;
-        // Shouldn't happen
-        else
-            return false;
-
-        return ReplacedLevelUpMightButton(rect, label, drawBackground, doMouseoverSound, active, overrideTextAnchor, compMight, null, target);
-    }
 
     #endregion
 
@@ -824,42 +795,53 @@ public class ARimWorldOfMagic
         var target = AccessTools.DeclaredMethod(typeof(Widgets), nameof(Widgets.ButtonText),
             [typeof(Rect), typeof(string), typeof(bool), typeof(bool), typeof(bool), typeof(TextAnchor?)]);
         MethodInfo replacement;
+        Type enumeratorType;
         int expected;
-        Func<CodeInstruction, IEnumerable<CodeInstruction>> extraInstructions;
 
         if (baseMethod.DeclaringType == typeof(MagicCardUtility))
         {
-            replacement = MpMethodUtil.MethodOf(ReplacedGlobalLevelUpMagicButton);
+            replacement = MpMethodUtil.MethodOf(ReplacedLevelUpMagicButton);
+            enumeratorType = typeof(List<MagicPowerSkill>.Enumerator);
             expected = 3;
-            extraInstructions = _ =>
-            [
-                // Load the pawn argument
-                new CodeInstruction(OpCodes.Ldarg_1),
-                // Load all the List<MagicPowerSkill>.Enumerator locals
-                new CodeInstruction(OpCodes.Ldloc_S, 19),
-                new CodeInstruction(OpCodes.Ldloc_S, 28),
-                new CodeInstruction(OpCodes.Ldloc_S, 36),
-            ];
         }
         else if (baseMethod.DeclaringType == typeof(MightCardUtility))
         {
-            replacement = MpMethodUtil.MethodOf(ReplacedGlobalLevelUpMightButton);
+            replacement = MpMethodUtil.MethodOf(ReplacedLevelUpMightButton);
+            enumeratorType = typeof(List<MightPowerSkill>.Enumerator);
             expected = 4;
-            extraInstructions = _ =>
-            [
-                // Load the pawn argument
-                new CodeInstruction(OpCodes.Ldarg_1),
-                // Load all the List<MightPowerSkill>.Enumerator locals
-                new CodeInstruction(OpCodes.Ldloc_S, 22),
-                new CodeInstruction(OpCodes.Ldloc_S, 31),
-                new CodeInstruction(OpCodes.Ldloc_S, 39),
-                new CodeInstruction(OpCodes.Ldloc_S, 47),
-            ];
         }
         // Shouldn't happen
-        else throw new Exception($"Trying to apply transpiler ({nameof(UniversalReplaceLevelUpPlusButton)}) for an unsupported type ({baseMethod.DeclaringType.FullDescription()}).");
-        
-        return instr.ReplaceMethod(target, replacement, baseMethod, extraInstructions, null, expected, "+");
+        else throw new Exception($"Trying to apply transpiler ({nameof(UniversalReplaceGlobalLevelUpPlusButton)}) for an unsupported type ({baseMethod.DeclaringType.FullDescription()}).");
+
+        // Each "+" button sits inside a foreach over one of the skill lists. Rather than hardcoding
+        // the enumerator local indices (which differ between optimized and unoptimized builds),
+        // remember the enumerator whose Current was read last and pass that one.
+        var currentGetter = AccessTools.PropertyGetter(enumeratorType, nameof(List<MagicPowerSkill>.Enumerator.Current));
+        CodeInstruction previous = null;
+        object currentEnumerator = null;
+
+        IEnumerable<CodeInstruction> TrackEnumerators()
+        {
+            foreach (var ci in instr)
+            {
+                if (previous != null && ci.Calls(currentGetter) && (previous.opcode == OpCodes.Ldloca || previous.opcode == OpCodes.Ldloca_S))
+                    currentEnumerator = previous.operand;
+                previous = ci;
+                yield return ci;
+            }
+        }
+
+        IEnumerable<CodeInstruction> ExtraInstructions(CodeInstruction _) =>
+        [
+            // Load the magic/might comp argument
+            new CodeInstruction(OpCodes.Ldarg_1),
+            // No power for the global level-up buttons
+            new CodeInstruction(OpCodes.Ldnull),
+            // Load the List<Might/MagicPowerSkill>.Enumerator of the loop we're in
+            new CodeInstruction(OpCodes.Ldloc, currentEnumerator),
+        ];
+
+        return TrackEnumerators().ReplaceMethod(target, replacement, baseMethod, ExtraInstructions, null, expected, "+");
     }
 
     #endregion
@@ -1445,25 +1427,41 @@ public class ARimWorldOfMagic
     private static IEnumerable<CodeInstruction> InsertCurrentStateToGolemActivation(IEnumerable<CodeInstruction> instr, MethodBase baseMethod)
     {
         var target = AccessTools.DeclaredMethod(typeof(PawnColumnWorker_Checkbox), nameof(PawnColumnWorker_Checkbox.SetValue));
-        CodeInstruction lastLdc_I4_1 = null;
+        var checkbox = AccessTools.DeclaredMethod(typeof(Widgets), nameof(Widgets.Checkbox),
+            [typeof(Vector2), typeof(bool).MakeByRefType(), typeof(float), typeof(bool), typeof(bool), typeof(Texture2D), typeof(Texture2D)]);
+        var instrList = instr.ToList();
         var replacedCount = 0;
 
-        foreach (var ci in instr)
+        // The new checkbox state is the bool passed by ref to Widgets.Checkbox. Find its local
+        // from that call rather than by index, as the index differs between optimized and
+        // unoptimized builds of the mod.
+        object checkboxState = null;
+        CodeInstruction lastLdc_I4_1 = null;
+
+        for (var i = 0; i < instrList.Count; i++)
         {
-            yield return ci;
+            var ci = instrList[i];
+
+            if (ci.Calls(checkbox))
+            {
+                for (var j = i - 1; j >= 0; j--)
+                {
+                    if (instrList[j].opcode == OpCodes.Ldloca || instrList[j].opcode == OpCodes.Ldloca_S)
+                    {
+                        checkboxState = instrList[j].operand;
+                        break;
+                    }
+                }
+            }
 
             if (ci.opcode == OpCodes.Ldc_I4_1)
                 lastLdc_I4_1 = ci;
 
             // Insert the new current state in place of a constant "true".
-            // We could also technically call insert loc 7 or call
-            // GetValue(Pawn), but we'd need to invert those in our prefix.
-            // We could also replace the whole method as well if we wanted
-            // to, but that's not really necessary.
-            if (lastLdc_I4_1 != null && ci.Calls(target))
+            if (checkboxState != null && lastLdc_I4_1 != null && ci.Calls(target))
             {
-                lastLdc_I4_1.opcode = OpCodes.Ldloc_S;
-                lastLdc_I4_1.operand = 8;
+                lastLdc_I4_1.opcode = OpCodes.Ldloc;
+                lastLdc_I4_1.operand = checkboxState;
 
                 replacedCount++;
             }
@@ -1475,6 +1473,8 @@ public class ARimWorldOfMagic
             var name = (baseMethod.DeclaringType?.Namespace).NullOrEmpty() ? baseMethod.Name : $"{baseMethod.DeclaringType!.Name}:{baseMethod.Name}";
             Log.Warning($"Patched incorrect number of PawnColumnWorker_GolemActive.SetValue calls (patched {replacedCount}, expected {expected}) for method {name}");
         }
+
+        return instrList;
     }
 
     #endregion
