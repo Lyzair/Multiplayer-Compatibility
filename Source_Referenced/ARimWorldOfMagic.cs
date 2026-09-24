@@ -153,8 +153,8 @@ public class ARimWorldOfMagic
             MpCompat.RegisterLambdaMethod(typeof(Building_TMGolemBase), nameof(Building_TMGolemBase.GetGizmos), 1, 3, 4, 8);
             // Activate
             MP.RegisterSyncDelegateLambda(typeof(Building_TMGolemBase), nameof(Building_TMGolemBase.GetGizmos), 0);
-            // Deactivate (0), set a rest position (1), draft (3), hold fire (4)
-            MpCompat.RegisterLambdaMethod(typeof(TMPawnGolem), nameof(TMPawnGolem.GetGizmos), 0, 1, 3, 4);
+            // Deactivate (0), set a rest position (1), hold fire (2)
+            MpCompat.RegisterLambdaMethod(typeof(TMPawnGolem), nameof(TMPawnGolem.GetGizmos), 0, 1, 2);
 
             // Assign pawn as a golem's master
             MP.RegisterSyncDelegateLambda(typeof(GolemUtility), nameof(GolemUtility.MasterButton), 1);
