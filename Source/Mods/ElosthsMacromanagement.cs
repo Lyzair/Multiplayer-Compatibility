@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using Multiplayer.API;
 using Verse;
@@ -81,7 +82,23 @@ public class ElosthsMacromanagement
         guiExecuteContextMethod = AccessTools.DeclaredMethod(guiType, "ExecuteContext", new[] { taskManagerType, contextType });
 
         MP.RegisterSyncWorker<object>(SyncTaskManager, taskManagerType, shouldConstruct: false);
-        MP.RegisterSyncMethod(AccessTools.DeclaredMethod(taskManagerType, "OrderAdding", new[] { taskType })).ExposeParameter(0);
+        var orderAddingMethod = AccessTools.DeclaredMethod(taskManagerType, "OrderAdding", new[] { taskType });
+        MP.RegisterSyncMethod(orderAddingMethod).ExposeParameter(0);
+
+        // Every task saves its spec with Scribe_References, and Multiplayer resolves the references
+        // of an exposed parameter only against its shared cross-refs (things, maps, factions...),
+        // which never hold a task spec. The synced task therefore arrives with a null spec on every
+        // client. Keep the spec's load id while the task is read, and re-link it when the synced
+        // OrderAdding runs: to the existing spec with that id, or to a new default spec of the
+        // task's spec type carrying that id (a new task's spec is always default-constructed).
+        foreach (var type in taskType.AllSubclassesNonAbstract())
+        {
+            var exposeData = AccessTools.DeclaredMethod(type, "ExposeData");
+            if (exposeData != null)
+                MpCompat.harmony.Patch(exposeData, prefix: new HarmonyMethod(typeof(ElosthsMacromanagement), nameof(PreTaskExposeData)));
+        }
+
+        MpCompat.harmony.Patch(orderAddingMethod, prefix: new HarmonyMethod(typeof(ElosthsMacromanagement), nameof(PreOrderAdding)));
 
         foreach (var name in new[]
                  {
@@ -195,6 +212,49 @@ public class ElosthsMacromanagement
         => ContextsOf(manager, spec).FirstOrDefault(context => ContextMatches(context, map, pawn));
 
     private static bool ShouldSync() => MP.IsInMultiplayer && MP.InInterface;
+
+    private static readonly ConditionalWeakTable<object, string> pendingSpecIds = new();
+
+    private static void PreTaskExposeData(object __instance)
+    {
+        if (!MP.IsInMultiplayer || Scribe.mode != LoadSaveMode.LoadingVars)
+            return;
+
+        var id = Scribe.loader.curXmlParent?["spec"]?.InnerText;
+        if (id.NullOrEmpty() || id == "null")
+            return;
+
+        pendingSpecIds.Remove(__instance);
+        pendingSpecIds.Add(__instance, id);
+    }
+
+    private static void PreOrderAdding(object __0)
+    {
+        if (__0 == null || !MP.IsInMultiplayer || !MP.IsExecutingSyncCommand)
+            return;
+        if (!pendingSpecIds.TryGetValue(__0, out var id))
+            return;
+
+        pendingSpecIds.Remove(__0);
+        if (SpecOf(__0) != null)
+            return;
+
+        var specField = AccessTools.Field(__0.GetType(), "spec");
+        if (specField == null)
+        {
+            Log.Warning($"MPCompat :: Elosth's Macromanagement - {__0.GetType().FullName} has no spec field, the synced task stays without a spec");
+            return;
+        }
+
+        var spec = FindSpec(id);
+        if (spec == null)
+        {
+            spec = Activator.CreateInstance(specField.FieldType);
+            specUniqueIdField(spec) = id;
+        }
+
+        specField.SetValue(__0, spec);
+    }
 
     private static bool PreOrderPausing(object[] __args) => Redirect(__args, SyncedOrderPausing);
 
