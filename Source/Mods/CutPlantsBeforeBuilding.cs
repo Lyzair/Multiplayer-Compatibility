@@ -20,6 +20,11 @@ namespace Multiplayer.Compat
                 AccessTools.Field(AccessTools.TypeByName("CutPlantsBeforeBuilding.Main"), "AutoDesignatePlantsCutMode"));
             MpCompat.harmony.Patch(AccessTools.Method("CutPlantsBeforeBuilding.HarmonyPatches.PlaySettings_DoPlaySettingsGlobalControls:Prefix"),
                 prefix: new HarmonyMethod(WatchAutoCutPlantsPrefix));
+
+            PatchingUtilities.PatchCancelInInterface(
+                "CutPlantsBeforeBuilding.HarmonyPatches.Designator_Build_DesignateSingleCell:Postfix",
+                "CutPlantsBeforeBuilding.HarmonyPatches.Designator_Install_DesignateSingleCell:Postfix",
+                "CutPlantsBeforeBuilding.HarmonyPatches.Designator_AreaBuildRoof_DesignateSingleCell:Postfix");
         }
 
         // No need to begin and end watching, as this prefix is already called in a place where it's done by the MP mod
