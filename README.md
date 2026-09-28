@@ -52,6 +52,7 @@ Dubs Mint Minimap | [![url][steam]](https://steamcommunity.com/sharedfiles/filed
 Dubs Paint Shop | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1579516669) 
 Eccentric Tech - Fusion Power | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2742125879) 
 Enhanced Vat Learning | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2908453851) [![url][repo]](https://github.com/SmArtKar/EnhancedVatLearning)
+Everybody Gets One - Continued | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3530806680) [![url][repo]](https://github.com/MemeGoddess/RimWorld-EverybodyGetsOne)
 Extended Bioengineering for VFE Insectoids | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2706534548) 
 Fertile Fields | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2012735237) 
 Follow Me | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=715759739) [![url][repo]](https://github.com/fluffy-mods/FollowMe)
