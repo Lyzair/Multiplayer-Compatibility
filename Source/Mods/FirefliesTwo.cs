@@ -32,7 +32,9 @@ public class FirefliesTwo
 {
     private static AccessTools.FieldRef<object, Map> validatorMapField;
 
-    public FirefliesTwo(ModContentPack mod)
+    public FirefliesTwo(ModContentPack mod) => LongEventHandler.ExecuteWhenFinished(LatePatch);
+
+    private static void LatePatch()
     {
         var validatorType = AccessTools.TypeByName("FirefliesTwoO.MapCellValidator");
         var isCellValid = AccessTools.DeclaredMethod(validatorType, "IsCellValidForParticleEmissionMesh");
