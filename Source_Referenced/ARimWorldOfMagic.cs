@@ -343,7 +343,7 @@ public class ARimWorldOfMagic
         return true;
     }
 
-    [MpCompatTranspiler(typeof(FlyingObject_LivingWall), nameof(FlyingObject_LivingWall.Tick))]
+    [MpCompatTranspiler(typeof(FlyingObject_LivingWall), "TickInterval")]
     private static IEnumerable<CodeInstruction> ReplaceLivingWallMultithreading(IEnumerable<CodeInstruction> instr, MethodBase baseMethod)
     {
         var targetField = AccessTools.DeclaredField(typeof(FlyingObject_LivingWall), nameof(FlyingObject_LivingWall.threadLocked));
