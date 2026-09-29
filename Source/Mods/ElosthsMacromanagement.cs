@@ -85,21 +85,6 @@ public class ElosthsMacromanagement
         var orderAddingMethod = AccessTools.DeclaredMethod(taskManagerType, "OrderAdding", new[] { taskType });
         MP.RegisterSyncMethod(orderAddingMethod).ExposeParameter(0);
 
-        // Every task saves its spec with Scribe_References, and Multiplayer resolves the references
-        // of an exposed parameter only against its shared cross-refs (things, maps, factions...),
-        // which never hold a task spec. The synced task therefore arrives with a null spec on every
-        // client. Keep the spec's load id while the task is read, and re-link it when the synced
-        // OrderAdding runs: to the existing spec with that id, or to a new default spec of the
-        // task's spec type carrying that id (a new task's spec is always default-constructed).
-        foreach (var type in taskType.AllSubclassesNonAbstract())
-        {
-            var exposeData = AccessTools.DeclaredMethod(type, "ExposeData");
-            if (exposeData != null)
-                MpCompat.harmony.Patch(exposeData, prefix: new HarmonyMethod(typeof(ElosthsMacromanagement), nameof(PreTaskExposeData)));
-        }
-
-        MpCompat.harmony.Patch(orderAddingMethod, prefix: new HarmonyMethod(typeof(ElosthsMacromanagement), nameof(PreOrderAdding)));
-
         foreach (var name in new[]
                  {
                      nameof(SyncedOrderPausing), nameof(SyncedCancelPausing), nameof(SyncedOrderResuming),
@@ -110,26 +95,44 @@ public class ElosthsMacromanagement
             MP.RegisterSyncMethod(typeof(ElosthsMacromanagement), name);
 
         var self = typeof(ElosthsMacromanagement);
-        PatchSpecOrder(orderPausingMethod, nameof(PreOrderPausing));
-        PatchSpecOrder(cancelPausingMethod, nameof(PreCancelPausing));
-        PatchSpecOrder(orderResumingMethod, nameof(PreOrderResuming));
-        PatchSpecOrder(cancelResumingMethod, nameof(PreCancelResuming));
-        PatchSpecOrder(orderRemovalSpecMethod, nameof(PreOrderRemovalSpec));
-        PatchSpecOrder(cancelRemovalSpecMethod, nameof(PreCancelRemovalSpec));
-        PatchSpecOrder(orderRemovalContextMethod, nameof(PreOrderRemovalContext));
-        PatchSpecOrder(AccessTools.DeclaredMethod(taskManagerType, "OrderRemoval", new[] { taskType }), nameof(PreOrderRemovalTask));
-        PatchSpecOrder(AccessTools.DeclaredMethod(taskManagerType, "CancelRemoval", new[] { specType, typeof(Predicate<>).MakeGenericType(contextType) }), nameof(PreCancelRemovalPredicate));
-        PatchSpecOrder(AccessTools.DeclaredMethod(taskManagerType, "CancelAdding"), nameof(PreCancelAdding));
-        PatchSpecOrder(reconstructQueueMethod, nameof(PreReconstructQueue));
-
-        foreach (var type in guiType.AllSubclassesNonAbstract().Concat(new[] { guiType }))
+        LongEventHandler.ExecuteWhenFinished(() =>
         {
-            var execute = AccessTools.DeclaredMethod(type, "Execute", new[] { taskManagerType });
-            if (execute != null)
-                PatchSpecOrder(execute, nameof(PreGuiExecute));
-        }
+            // Every task saves its spec with Scribe_References, and Multiplayer resolves the references
+            // of an exposed parameter only against its shared cross-refs (things, maps, factions...),
+            // which never hold a task spec. The synced task therefore arrives with a null spec on every
+            // client. Keep the spec's load id while the task is read, and re-link it when the synced
+            // OrderAdding runs: to the existing spec with that id, or to a new default spec of the
+            // task's spec type carrying that id (a new task's spec is always default-constructed).
+            foreach (var type in taskType.AllSubclassesNonAbstract())
+            {
+                var exposeData = AccessTools.DeclaredMethod(type, "ExposeData");
+                if (exposeData != null)
+                    MpCompat.harmony.Patch(exposeData, prefix: new HarmonyMethod(typeof(ElosthsMacromanagement), nameof(PreTaskExposeData)));
+            }
 
-        PatchSpecOrder(guiExecuteContextMethod, nameof(PreGuiExecuteContext));
+            MpCompat.harmony.Patch(orderAddingMethod, prefix: new HarmonyMethod(typeof(ElosthsMacromanagement), nameof(PreOrderAdding)));
+
+            PatchSpecOrder(orderPausingMethod, nameof(PreOrderPausing));
+            PatchSpecOrder(cancelPausingMethod, nameof(PreCancelPausing));
+            PatchSpecOrder(orderResumingMethod, nameof(PreOrderResuming));
+            PatchSpecOrder(cancelResumingMethod, nameof(PreCancelResuming));
+            PatchSpecOrder(orderRemovalSpecMethod, nameof(PreOrderRemovalSpec));
+            PatchSpecOrder(cancelRemovalSpecMethod, nameof(PreCancelRemovalSpec));
+            PatchSpecOrder(orderRemovalContextMethod, nameof(PreOrderRemovalContext));
+            PatchSpecOrder(AccessTools.DeclaredMethod(taskManagerType, "OrderRemoval", new[] { taskType }), nameof(PreOrderRemovalTask));
+            PatchSpecOrder(AccessTools.DeclaredMethod(taskManagerType, "CancelRemoval", new[] { specType, typeof(Predicate<>).MakeGenericType(contextType) }), nameof(PreCancelRemovalPredicate));
+            PatchSpecOrder(AccessTools.DeclaredMethod(taskManagerType, "CancelAdding"), nameof(PreCancelAdding));
+            PatchSpecOrder(reconstructQueueMethod, nameof(PreReconstructQueue));
+
+            foreach (var type in guiType.AllSubclassesNonAbstract().Concat(new[] { guiType }))
+            {
+                var execute = AccessTools.DeclaredMethod(type, "Execute", new[] { taskManagerType });
+                if (execute != null)
+                    PatchSpecOrder(execute, nameof(PreGuiExecute));
+            }
+
+            PatchSpecOrder(guiExecuteContextMethod, nameof(PreGuiExecuteContext));
+        });
 
         void PatchSpecOrder(MethodBase method, string prefixName)
         {
