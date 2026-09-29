@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Reflection;
 using HarmonyLib;
 using Multiplayer.API;
 using Verse;
@@ -84,6 +85,13 @@ public class InMemoriam
         // key of the tab, so an unsynced toggle leaves the clients' saves disagreeing.
         pinnedField = MP.RegisterSyncField(memoriamRecordType, "Pinned");
 
+        #endregion
+
+        LongEventHandler.ExecuteWhenFinished(() => LatePatch(drawCardMethod));
+    }
+
+    private static void LatePatch(MethodInfo drawCardMethod)
+    {
         if (drawCardMethod != null)
         {
             MpCompat.harmony.Patch(drawCardMethod,
@@ -92,8 +100,6 @@ public class InMemoriam
                 // data, and a watch left open by an exception would swallow the next card's writes.
                 finalizer: new HarmonyMethod(typeof(InMemoriam), nameof(PostDrawMemoriamCard)));
         }
-
-        #endregion
 
         #region Settings read during Pawn.Kill
 
