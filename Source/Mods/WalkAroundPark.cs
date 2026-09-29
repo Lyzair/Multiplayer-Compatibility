@@ -28,9 +28,11 @@ public class WalkAroundPark
 
     #region Main patch
 
-    public WalkAroundPark(ModContentPack mod)
+    public WalkAroundPark(ModContentPack mod) => LongEventHandler.ExecuteWhenFinished(LatePatch);
+
+    private static void LatePatch()
     {
-        MpCompatPatchLoader.LoadPatch(this);
+        MpCompatPatchLoader.LoadPatch<WalkAroundPark>();
 
         var parkType = AccessTools.TypeByName("WalkAroundPark.Park");
         parkManagerType = AccessTools.TypeByName("WalkAroundPark.ParkManager");
