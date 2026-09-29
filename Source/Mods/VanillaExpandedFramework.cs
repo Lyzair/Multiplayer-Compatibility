@@ -253,8 +253,8 @@ namespace Multiplayer.Compat
         {
             var type = advancedResourceProcessorType = AccessTools.TypeByName("PipeSystem.CompAdvancedResourceProcessor");
             advancedResourceProcessorProcessStackField = AccessTools.FieldRefAccess<object>(type, "processStack");
-            // Add to process stack (2)
-            MpCompat.RegisterLambdaDelegate(type, "ProcessesOptions", MethodType.Getter, 2);
+            // Add to process stack (6)
+            MpCompat.RegisterLambdaDelegate(type, "ProcessesOptions", MethodType.Getter, 6);
             // Toggle: output to ground
             MpCompat.RegisterLambdaMethod(type, "Settings", MethodType.Getter, 0);
             // Extract at current quality (0), and debug: finish in 10 ticks (3), advance progress 1 day (4), empty wastepacks (5).
