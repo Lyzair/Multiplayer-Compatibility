@@ -37,7 +37,9 @@ public class RimpsychePersonalityCore
     private static AccessTools.FieldRef<object, float> prefEntryTargetField;
     private static AccessTools.FieldRef<object, float> prefEntryImportanceField;
 
-    public RimpsychePersonalityCore(ModContentPack mod)
+    public RimpsychePersonalityCore(ModContentPack mod) => LongEventHandler.ExecuteWhenFinished(LatePatch);
+
+    private static void LatePatch()
     {
         var compPsycheType = AccessTools.TypeByName("Maux36.RimPsyche.CompPsyche");
         var personalityTrackerType = AccessTools.TypeByName("Maux36.RimPsyche.Pawn_PersonalityTracker");
