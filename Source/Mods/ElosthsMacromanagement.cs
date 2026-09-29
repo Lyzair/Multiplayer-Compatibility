@@ -103,7 +103,9 @@ public class ElosthsMacromanagement
             // client. Keep the spec's load id while the task is read, and re-link it when the synced
             // OrderAdding runs: to the existing spec with that id, or to a new default spec of the
             // task's spec type carrying that id (a new task's spec is always default-constructed).
-            foreach (var type in taskType.AllSubclassesNonAbstract())
+            var unavailableSubMods = UnavailableSubModNamespaces();
+
+            foreach (var type in taskType.AllSubclassesNonAbstract().Where(t => !unavailableSubMods.Contains(t.Namespace)))
             {
                 var exposeData = AccessTools.DeclaredMethod(type, "ExposeData");
                 if (exposeData != null)
@@ -124,7 +126,7 @@ public class ElosthsMacromanagement
             PatchSpecOrder(AccessTools.DeclaredMethod(taskManagerType, "CancelAdding"), nameof(PreCancelAdding));
             PatchSpecOrder(reconstructQueueMethod, nameof(PreReconstructQueue));
 
-            foreach (var type in guiType.AllSubclassesNonAbstract().Concat(new[] { guiType }))
+            foreach (var type in guiType.AllSubclassesNonAbstract().Where(t => !unavailableSubMods.Contains(t.Namespace)).Concat(new[] { guiType }))
             {
                 var execute = AccessTools.DeclaredMethod(type, "Execute", new[] { taskManagerType });
                 if (execute != null)
@@ -139,6 +141,26 @@ public class ElosthsMacromanagement
             if (method != null)
                 MpCompat.harmony.Patch(method, prefix: new HarmonyMethod(self, prefixName));
         }
+    }
+
+    private static HashSet<string> UnavailableSubModNamespaces()
+    {
+        var result = new HashSet<string>();
+        var subModsType = AccessTools.TypeByName("Elosth.Macromanagement.SubMods");
+
+        if (AccessTools.PropertyGetter(subModsType, "All")?.Invoke(null, null) is not IEnumerable subMods)
+        {
+            Log.Warning("MPCompat :: Elosth's Macromanagement - could not find SubMods.All, patching the tasks of every sub-mod");
+            return result;
+        }
+
+        foreach (var subMod in subMods)
+        {
+            if (subMod != null && !Traverse.Create(subMod).Property<bool>("Available").Value)
+                result.Add(subMod.GetType().Namespace);
+        }
+
+        return result;
     }
 
     private static object TaskManager
