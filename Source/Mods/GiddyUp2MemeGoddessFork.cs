@@ -1,5 +1,11 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using Multiplayer.API;
+using UnityEngine;
 using Verse;
 
 namespace Multiplayer.Compat
@@ -28,6 +34,12 @@ namespace Multiplayer.Compat
     // even carries a commented-out `//[SyncMethod]` attribute on UpdateAnimalRelease,
     // suggesting the author intended native MP support here that was never wired up. The
     // lambda closes over `__instance` - RegisterLambdaDelegate, ordinal 0.
+    //
+    // Saddle Up's "Mount" gizmo (SaddleUp.Pawn_GetGizmos_SU2) calls Coordinator.MountPawn, which
+    // queues the pawn on a MapComponent; Coordinator.MapComponentTick then pairs riders with mounts
+    // and orders the mount jobs. MountPawn is synced, and in MP it skips its unpause-for-a-tick
+    // trick. The pairing reads Find.CurrentMap and Pawn.DrawPos (the interpolated render position),
+    // both client-local - the map is replaced with the component's own, DrawPos with the cell.
     [MpCompatFor("MemeGoddess.GiddyUp")]
     public class GiddyUp2MemeGoddessFork
     {
@@ -44,6 +56,70 @@ namespace Multiplayer.Compat
                 Log.Warning("MPCompat :: GiddyUp2MemeGoddessFork - could not find type GiddyUp.Harmony.Patch_PawnGetGizmos, skipping");
             else
                 MpCompat.RegisterLambdaDelegate(releaseAnimalsType, "Postfix", 0);
+
+            var coordinatorType = AccessTools.TypeByName("GiddyUpCore.SaddleUp.Coordinator");
+            if (coordinatorType == null)
+            {
+                Log.Warning("MPCompat :: GiddyUp2MemeGoddessFork - could not find type GiddyUpCore.SaddleUp.Coordinator, skipping");
+                return;
+            }
+
+            monitoredPawnsField = AccessTools.FieldRefAccess<List<Pawn>>(coordinatorType, "MonitoredPawns");
+            wakeUpField = AccessTools.FieldRefAccess<bool>(coordinatorType, "WakeUp");
+
+            var mountPawn = AccessTools.DeclaredMethod(coordinatorType, "MountPawn");
+            MP.RegisterSyncMethod(mountPawn);
+            MpCompat.harmony.Patch(mountPawn,
+                prefix: new HarmonyMethod(typeof(GiddyUp2MemeGoddessFork), nameof(PreMountPawn)));
+
+            var tick = AccessTools.DeclaredMethod(coordinatorType, "MapComponentTick");
+            PatchingUtilities.ReplaceCurrentMapUsage(tick);
+
+            var transpiler = new HarmonyMethod(typeof(GiddyUp2MemeGoddessFork), nameof(ReplaceDrawPos));
+            var tickLambdas = coordinatorType.GetNestedTypes(AccessTools.all)
+                .Prepend(coordinatorType)
+                .SelectMany(AccessTools.GetDeclaredMethods)
+                .Where(m => m.Name.Contains("<MapComponentTick>"));
+            foreach (var method in tickLambdas.Prepend(tick))
+                MpCompat.harmony.Patch(method, transpiler: transpiler);
+        }
+
+        private static AccessTools.FieldRef<object, List<Pawn>> monitoredPawnsField;
+        private static AccessTools.FieldRef<object, bool> wakeUpField;
+
+        private static bool PreMountPawn(object __instance, Pawn pawn)
+        {
+            if (!MP.IsInMultiplayer || MP.InInterface)
+                return true;
+
+            monitoredPawnsField(__instance).Add(pawn);
+            wakeUpField(__instance) = true;
+            return false;
+        }
+
+        private static Vector3 CellPos(Thing thing) => thing.Position.ToVector3Shifted();
+
+        private static IEnumerable<CodeInstruction> ReplaceDrawPos(IEnumerable<CodeInstruction> instr, MethodBase original)
+        {
+            var cellPos = AccessTools.DeclaredMethod(typeof(GiddyUp2MemeGoddessFork), nameof(CellPos));
+            var replaced = 0;
+
+            foreach (var ci in instr)
+            {
+                if ((ci.opcode == OpCodes.Call || ci.opcode == OpCodes.Callvirt) &&
+                    ci.operand is MethodInfo { Name: "get_DrawPos" } method &&
+                    typeof(Thing).IsAssignableFrom(method.DeclaringType))
+                {
+                    ci.opcode = OpCodes.Call;
+                    ci.operand = cellPos;
+                    replaced++;
+                }
+
+                yield return ci;
+            }
+
+            if (replaced == 0 && original.Name == "MapComponentTick")
+                Log.Warning($"MPCompat :: GiddyUp2MemeGoddessFork - no DrawPos read found in {original.DeclaringType?.Name}:{original.Name}");
         }
     }
 }
