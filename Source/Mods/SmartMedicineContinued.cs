@@ -72,6 +72,9 @@ namespace Multiplayer.Compat
             MP.RegisterSyncMethod(typeof(SmartMedicineContinued), nameof(SyncedSetStockCount));
             MP.RegisterSyncMethod(typeof(SmartMedicineContinued), nameof(SyncedPasteSettings));
 
+            // Temporary tend spot "Cancel" gizmo, ordinal 0 = this.Destroy()
+            MpCompat.RegisterLambdaMethod("SmartMedicine.Building_TempTendSpot", "GetGizmos", 0);
+
             // Dropping an item from the gear tab also calls StockUpStop directly
             // (un-synced) as a side effect - skip that side effect when triggered straight
             // from interface code rather than let it desync, mirroring SmartMedicine.cs's
