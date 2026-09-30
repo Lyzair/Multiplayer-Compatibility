@@ -25,6 +25,8 @@ namespace Multiplayer.Compat
             /// Add Building Gizmo sync
             Type allowHarvestBuilding = AccessTools.TypeByName("TD_Enhancement_Pack.Building_PlantGrower_Extensions");
             MP.RegisterSyncMethod(allowHarvestBuilding, "ToggleHarvest");
+            /// Pawn "Stop" gizmo, ordinal 0 = <Postfix>b__4_0 (stops every selected pawn)
+            MpCompat.RegisterLambdaMethod("TD_Enhancement_Pack.StopGizmo", "Postfix", 0).SetContext(SyncContext.MapSelected);
         }
     }
 }
