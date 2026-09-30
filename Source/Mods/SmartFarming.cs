@@ -1,4 +1,6 @@
 ﻿using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
 using HarmonyLib;
 using Multiplayer.API;
 using RimWorld;
@@ -33,6 +35,11 @@ namespace Multiplayer.Compat
             // GitHub checkout) - pin the exact signature actually called from Patch_GrowZone
             // (zoneData.MergeZones(thisZone, basisZone), both Zone_Growing) to disambiguate.
             MP.RegisterSyncMethod(type, "MergeZones", new SyncType[] { typeof(Zone_Growing), typeof(Zone_Growing) });
+            // Multi-zone gizmos (several grow zones selected): set all sow modes/priorities, merge
+            var zoneList = typeof(List<>).MakeGenericType(typeof(Pair<,>).MakeGenericType(typeof(Zone_Growing), type));
+            MP.RegisterSyncMethod(type, "MergeZones", new SyncType[] { zoneList });
+            MP.RegisterSyncMethod(AccessTools.GetDeclaredMethods(type).First(m => m.Name == "SetSowModeMulti" && !m.IsStatic));
+            MP.RegisterSyncMethod(AccessTools.GetDeclaredMethods(type).First(m => m.Name == "SetPriorityMulti" && !m.IsStatic));
             MP.RegisterSyncWorker<object>(SyncZoneData, type);
         }
 
