@@ -27,6 +27,8 @@ namespace Multiplayer.Compat
             MP.RegisterSyncMethod(allowHarvestBuilding, "ToggleHarvest");
             /// Pawn "Stop" gizmo, ordinal 0 = <Postfix>b__4_0 (stops every selected pawn)
             MpCompat.RegisterLambdaMethod("TD_Enhancement_Pack.StopGizmo", "Postfix", 0).SetContext(SyncContext.MapSelected);
+            /// Storage "Urgent refill" toggle
+            MP.RegisterSyncMethod(AccessTools.TypeByName("TD_Enhancement_Pack.RefillZoneExtensions"), "MarkForRefill");
         }
     }
 }
