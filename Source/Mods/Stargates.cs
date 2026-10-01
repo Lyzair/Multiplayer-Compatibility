@@ -3,6 +3,7 @@ using System.Reflection;
 using HarmonyLib;
 using Multiplayer.API;
 using RimWorld.Planet;
+using UnityEngine;
 using Verse;
 
 namespace Multiplayer.Compat
@@ -37,12 +38,19 @@ namespace Multiplayer.Compat
     // job read a stale address on every other client. The lambdas also close over the
     // FloatMenuContext, so they are not synced whole: a postfix broadcasts the two fields they set.
     // Ordinal 0 = dial a map, 1 = dial a pocket map.
+    //
+    // The same provider prunes WorldComp_StargateAddresses (CleanupAddresses) while building the menu -
+    // run through a synced call. Renaming a permanent site needs nothing: MP syncs every
+    // IRenameable.RenamableLabel setter.
     [MpCompatFor("ccyt.stargatesmod")]
     public class Stargates
     {
         private static Type dhdType;
         private static FieldInfo queuedAddressField;
         private static FieldInfo dialModeField;
+        private static Type addressCompType;
+        private static MethodInfo cleanupAddresses;
+        private static int lastCleanupFrame = -1;
 
         public Stargates(ModContentPack mod)
         {
@@ -73,6 +81,35 @@ namespace Multiplayer.Compat
             var postfix = new HarmonyMethod(typeof(Stargates), nameof(PostDialOption));
             MpCompat.harmony.Patch(MpMethodUtil.GetLambda(providerType, "GetOptionsFor", lambdaOrdinal: 0), postfix: postfix);
             MpCompat.harmony.Patch(MpMethodUtil.GetLambda(providerType, "GetOptionsFor", lambdaOrdinal: 1), postfix: postfix);
+
+            addressCompType = AccessTools.TypeByName("StargatesMod.WorldComp_StargateAddresses");
+            cleanupAddresses = AccessTools.DeclaredMethod(addressCompType, "CleanupAddresses");
+            MP.RegisterSyncMethod(typeof(Stargates), nameof(SyncedCleanupAddresses));
+            MpCompat.harmony.Patch(cleanupAddresses, prefix: new HarmonyMethod(typeof(Stargates), nameof(PreCleanupAddresses)));
+        }
+
+        // FloatMenuOptionProvider_Dhd.GetOptionsFor prunes the saved address lists while building the
+        // menu, so only the right-clicking client pruned. The prune only reads world state, so it is
+        // run on every client instead; the command goes out before any dial option can be picked.
+        private static bool PreCleanupAddresses()
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface)
+                return true;
+
+            if (lastCleanupFrame != Time.frameCount)
+            {
+                lastCleanupFrame = Time.frameCount;
+                SyncedCleanupAddresses();
+            }
+
+            return false;
+        }
+
+        private static void SyncedCleanupAddresses()
+        {
+            var comp = Find.World.GetComponent(addressCompType);
+            if (comp != null)
+                cleanupAddresses.Invoke(comp, null);
         }
 
         private static void PostDialOption(object __instance)
