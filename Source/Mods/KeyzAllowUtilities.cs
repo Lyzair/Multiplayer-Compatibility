@@ -1,5 +1,9 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using HarmonyLib;
 using Multiplayer.API;
+using RimWorld;
 using Verse;
 
 namespace Multiplayer.Compat
@@ -56,6 +60,48 @@ namespace Multiplayer.Compat
 
             // 4 = "Do Not Haul" toggle-on, 5 = toggle-off, 6 = "Claim all doors".
             MpCompat.RegisterLambdaDelegate(type, "GetGizmos_Patch", 4, 5, 6);
+
+            // The plant harvest/cut gizmos end in Plant_Patches.ApplyPlantDesignation, which calls
+            // RemoveAllDesignationsOn before AddDesignation. MP syncs AddDesignation per call but not
+            // RemoveAllDesignationsOn, so a plant that carried another designation kept it on every
+            // other client. The plant set (on screen, selection) is the clicking client's, so the
+            // predicate is applied there and the resulting list is applied on every client.
+            var plantPatches = AccessTools.TypeByName("KeyzAllowUtilities.HarmonyPatches.Plant_Patches");
+            var apply = plantPatches == null ? null : AccessTools.DeclaredMethod(plantPatches, "ApplyPlantDesignation");
+            if (apply == null)
+            {
+                Log.Warning("MPCompat :: KeyzAllowUtilities - could not find Plant_Patches.ApplyPlantDesignation, harvest/cut gizmos may leave other designations on other clients");
+                return;
+            }
+
+            MP.RegisterSyncMethod(typeof(KeyzAllowUtilities), nameof(SyncedApplyPlantDesignation));
+            MpCompat.harmony.Patch(apply, prefix: new HarmonyMethod(typeof(KeyzAllowUtilities), nameof(PreApplyPlantDesignation)));
+        }
+
+        private static bool PreApplyPlantDesignation(IEnumerable<Plant> plants, Func<Plant, bool> predicate, DesignationDef designation, ref int __result)
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface)
+                return true;
+
+            var targets = plants.Where(p => predicate(p) && p.Map.designationManager.DesignationOn(p, designation) == null).ToList();
+            if (targets.Count > 0)
+                SyncedApplyPlantDesignation(targets, designation);
+            __result = targets.Count;
+            return false;
+        }
+
+        private static void SyncedApplyPlantDesignation(List<Plant> plants, DesignationDef designation)
+        {
+            foreach (var plant in plants)
+            {
+                if (plant is not { Spawned: true })
+                    continue;
+                var manager = plant.Map.designationManager;
+                if (manager.DesignationOn(plant, designation) != null)
+                    continue;
+                manager.RemoveAllDesignationsOn(plant);
+                manager.AddDesignation(new Designation(plant, designation));
+            }
         }
     }
 }
