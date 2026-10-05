@@ -1,5 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using Multiplayer.API;
 using RimWorld;
@@ -97,7 +99,68 @@ namespace Multiplayer.Compat
             }
 
             #endregion
+
+            #region Prefab delivery
+
+            {
+                // WorldComponent_Prefabs.WorldComponentTick delivers a prefab once a year (Alpha Prefabs
+                // and the AM_PrefabAcquisition_Easy precept) from an immediately invoked lambda. That
+                // lambda drops it on Find.CurrentMap (when it is a player home) next to
+                // Find.CameraDriver.MapPosition - both local view state, read from a world tick, so
+                // each client picks its own map and drop cell. With no map open (world view) it NREs.
+                // Use the first player home map and its center instead, and skip without one.
+                var type = AccessTools.TypeByName("AlphaMemes.WorldComponent_Prefabs");
+                var method = type == null ? null : MpMethodUtil.GetLambda(type, "WorldComponentTick", lambdaOrdinal: 0);
+                if (method == null)
+                    Log.Warning("MPCompat :: AlphaMemes - could not find the WorldComponent_Prefabs.WorldComponentTick lambda, prefab delivery will desync");
+                else
+                    MpCompat.harmony.Patch(method,
+                        prefix: new HarmonyMethod(typeof(AlphaMemes), nameof(PrePrefabDelivery)),
+                        transpiler: new HarmonyMethod(typeof(AlphaMemes), nameof(ReplacePrefabDeliveryViewState)));
+            }
+
+            #endregion
         }
+
+        #endregion
+
+        #region Prefab delivery
+
+        private static bool PrePrefabDelivery() => Find.AnyPlayerHomeMap != null;
+
+        private static IEnumerable<CodeInstruction> ReplacePrefabDeliveryViewState(IEnumerable<CodeInstruction> instr, MethodBase original)
+        {
+            var currentMap = AccessTools.DeclaredPropertyGetter(typeof(Find), nameof(Find.CurrentMap));
+            var anyPlayerHomeMap = AccessTools.DeclaredPropertyGetter(typeof(Find), nameof(Find.AnyPlayerHomeMap));
+            var cameraMapPosition = AccessTools.DeclaredPropertyGetter(typeof(CameraDriver), nameof(CameraDriver.MapPosition));
+            var deliveryRoot = AccessTools.DeclaredMethod(typeof(AlphaMemes), nameof(PrefabDeliveryRoot));
+            var replacedMap = 0;
+            var replacedPosition = 0;
+
+            foreach (var ci in instr)
+            {
+                if (ci.Calls(currentMap))
+                {
+                    ci.operand = anyPlayerHomeMap;
+                    replacedMap++;
+                }
+                else if (ci.Calls(cameraMapPosition))
+                {
+                    ci.opcode = OpCodes.Call;
+                    ci.operand = deliveryRoot;
+                    replacedPosition++;
+                }
+
+                yield return ci;
+            }
+
+            if (replacedMap != 1 || replacedPosition != 1)
+                Log.Warning($"MPCompat :: AlphaMemes - expected 1 Find.CurrentMap and 1 CameraDriver.MapPosition in {original.FullDescription()}, replaced {replacedMap} and {replacedPosition}");
+        }
+
+        // Replaces CameraDriver.MapPosition, so it takes the CameraDriver off the stack. The map the
+        // lambda drops on is Find.AnyPlayerHomeMap after the transpiler, which is always a player home.
+        private static IntVec3 PrefabDeliveryRoot(CameraDriver _) => Find.AnyPlayerHomeMap.Center;
 
         #endregion
 
