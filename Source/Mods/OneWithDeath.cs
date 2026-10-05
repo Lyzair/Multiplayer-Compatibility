@@ -1,5 +1,8 @@
+using System;
+using System.Collections.Generic;
 using HarmonyLib;
 using Multiplayer.API;
+using RimWorld;
 using Verse;
 
 namespace Multiplayer.Compat
@@ -20,9 +23,20 @@ namespace Multiplayer.Compat
     // Command_BookOfTheDead's Dialog_BookOfTheDead and its many sub-dialogs, Hediff_PawnSoul,
     // Hediff_NecroticLink, Comp_Undead, PawnComp_Necromancer, etc. all add gizmos/dialog buttons
     // too) - this mod is a strong candidate for a deeper follow-up pass, not fully audited here.
+    //
+    // Ownerless Building_DimensionalCore: the core is meant to be created only by the summon
+    // ability, which sets ownerSoulID. One spawned any other way (dev spawn, a generated map, a
+    // save with such a core) keeps ownerSoulID null, and TryAutoLink (called from SpawnSetup,
+    // also on load), EnsureDimensionOpen (called from GetOtherMap, which other mods call on every
+    // MapPortal) and GetGizmos all key WorldComponent_CustomDimensions' dictionaries by it -
+    // ArgumentNullException on spawn, on load and on every selection. An ownerless core has no
+    // dimension to link, open or manage, so those three are skipped for it.
     [MpCompatFor("6224y.onewithdeath")]
     public class OneWithDeath
     {
+        private static AccessTools.FieldRef<object, string> ownerSoulIdField;
+        private static Func<MapPortal, IEnumerable<Gizmo>> mapPortalGetGizmos;
+
         public OneWithDeath(ModContentPack mod)
         {
             LongEventHandler.ExecuteWhenFinished(Init);
@@ -34,10 +48,45 @@ namespace Multiplayer.Compat
             if (type == null)
             {
                 Log.Warning("MPCompat :: OneWithDeath - could not find type OneWithDeath.Building_ObeliskEntrance, skipping");
+            }
+            else
+            {
+                MP.RegisterSyncMethod(AccessTools.Method(type, "BeginCollapsing"));
+            }
+
+            PatchOwnerlessDimensionalCore();
+        }
+
+        private static void PatchOwnerlessDimensionalCore()
+        {
+            var type = AccessTools.TypeByName("OneWithDeath.Building_DimensionalCore");
+            if (type == null)
+            {
+                Log.Warning("MPCompat :: OneWithDeath - could not find type OneWithDeath.Building_DimensionalCore, skipping");
                 return;
             }
 
-            MP.RegisterSyncMethod(AccessTools.Method(type, "BeginCollapsing"));
+            ownerSoulIdField = AccessTools.FieldRefAccess<string>(type, "ownerSoulID");
+            mapPortalGetGizmos = AccessTools.MethodDelegate<Func<MapPortal, IEnumerable<Gizmo>>>(
+                AccessTools.Method(typeof(MapPortal), nameof(MapPortal.GetGizmos)), virtualCall: false);
+
+            var skipIfOwnerless = new HarmonyMethod(typeof(OneWithDeath), nameof(SkipIfOwnerless));
+            MpCompat.harmony.Patch(AccessTools.Method(type, "TryAutoLink"), prefix: skipIfOwnerless);
+            MpCompat.harmony.Patch(AccessTools.Method(type, "EnsureDimensionOpen"), prefix: skipIfOwnerless);
+            MpCompat.harmony.Patch(AccessTools.Method(type, nameof(Thing.GetGizmos)),
+                prefix: new HarmonyMethod(typeof(OneWithDeath), nameof(BaseGizmosIfOwnerless)));
+        }
+
+        private static bool SkipIfOwnerless(object __instance)
+            => ownerSoulIdField(__instance) != null;
+
+        private static bool BaseGizmosIfOwnerless(MapPortal __instance, ref IEnumerable<Gizmo> __result)
+        {
+            if (ownerSoulIdField(__instance) != null)
+                return true;
+
+            __result = mapPortalGetGizmos(__instance);
+            return false;
         }
     }
 }
