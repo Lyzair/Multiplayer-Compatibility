@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using Multiplayer.API;
 using RimWorld;
@@ -31,6 +33,17 @@ namespace Multiplayer.Compat
     // MapPortal) and GetGizmos all key WorldComponent_CustomDimensions' dictionaries by it -
     // ArgumentNullException on spawn, on load and on every selection. An ownerless core has no
     // dimension to link, open or manage, so those three are skipped for it.
+    //
+    // Collapse effects drawn from the shared Rand only on the client viewing the map: during a
+    // collapse, Building_ObeliskEntrance.Tick rolls `Find.CurrentMap == Map &&
+    // Rand.MTBEventOccurs(2, 60, 1)` for a camera shake, and PocketDimensionMapComponent's
+    // MapComponentTick returns early unless `Find.CurrentMap == map`, then rolls MTB events and
+    // TriggerCollapseFX (IntRange.RandomInRange, CellFinderLoose random cells). Only the client
+    // looking at the map consumes those draws, so the shared stream drifts. The map component's
+    // tick does nothing but these effects past that gate, so the whole method is wrapped in
+    // push/pop. The obelisk's Tick also runs Collapse() and the effecters later in the same call,
+    // so only the MTB roll itself is isolated there (a push/pop around the whole Tick would let
+    // the viewing client's extra draw shift Collapse()'s draws within it).
     [MpCompatFor("6224y.onewithdeath")]
     public class OneWithDeath
     {
@@ -52,7 +65,11 @@ namespace Multiplayer.Compat
             else
             {
                 MP.RegisterSyncMethod(AccessTools.Method(type, "BeginCollapsing"));
+                MpCompat.harmony.Patch(AccessTools.DeclaredMethod(type, nameof(Thing.Tick)),
+                    transpiler: new HarmonyMethod(typeof(OneWithDeath), nameof(IsolateShakeRoll)));
             }
+
+            PatchingUtilities.PatchPushPopRand("OneWithDeath.PocketDimensionMapComponent:MapComponentTick");
 
             PatchOwnerlessDimensionalCore();
         }
@@ -75,6 +92,40 @@ namespace Multiplayer.Compat
             MpCompat.harmony.Patch(AccessTools.Method(type, "EnsureDimensionOpen"), prefix: skipIfOwnerless);
             MpCompat.harmony.Patch(AccessTools.Method(type, nameof(Thing.GetGizmos)),
                 prefix: new HarmonyMethod(typeof(OneWithDeath), nameof(BaseGizmosIfOwnerless)));
+        }
+
+        private static readonly MethodInfo MtbEventOccurs = AccessTools.DeclaredMethod(typeof(Rand), nameof(Rand.MTBEventOccurs), [typeof(float), typeof(float), typeof(float)]);
+
+        private static IEnumerable<CodeInstruction> IsolateShakeRoll(IEnumerable<CodeInstruction> instr, MethodBase original)
+        {
+            var replaced = 0;
+            foreach (var ci in instr)
+            {
+                if (ci.Calls(MtbEventOccurs))
+                {
+                    ci.opcode = OpCodes.Call;
+                    ci.operand = AccessTools.DeclaredMethod(typeof(OneWithDeath), nameof(MtbEventOccursIsolated));
+                    replaced++;
+                }
+
+                yield return ci;
+            }
+
+            if (replaced != 1)
+                Log.Warning($"MPCompat :: OneWithDeath - expected 1 Rand.MTBEventOccurs call in {original.FullDescription()}, replaced {replaced}");
+        }
+
+        private static bool MtbEventOccursIsolated(float mtb, float mtbUnit, float checkDuration)
+        {
+            Rand.PushState();
+            try
+            {
+                return Rand.MTBEventOccurs(mtb, mtbUnit, checkDuration);
+            }
+            finally
+            {
+                Rand.PopState();
+            }
         }
 
         private static bool SkipIfOwnerless(object __instance)
