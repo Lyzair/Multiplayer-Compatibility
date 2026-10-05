@@ -103,6 +103,7 @@ Simply More Bridges | [![url][steam]](https://steamcommunity.com/sharedfiles/fil
 Smarter Construction | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2202185773) [![url][repo]](https://github.com/dhultgren/rimworld-smarter-construction)
 Smart Farming | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2619652663) [![url][repo]](https://github.com/Owlchemist/smart-farming)
 Smart Medicine | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1309994319) [![url][repo]](https://github.com/alextd/Rimworld-SmartMedicine)
+Smart Meditation | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2800676538)
 Smart Speed | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1504723424) [![url][repo]](https://github.com/juanosarg/Smart-Speed)
 Quick Stockpile Creation | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1742151109) 
 Sparkling Worlds | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1123043922) 
