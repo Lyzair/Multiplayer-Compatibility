@@ -75,8 +75,10 @@ namespace Multiplayer.Compat
     //   regenerations and delayed updates on that peer only.
     // - The static queues survive returning to the main menu and starting another game.
     // In multiplayer: BS.Tick follows the game tick, the refresh queue is filled with the
-    // spawned pawns ordered by id, updates are only scheduled from inside the simulation (not
-    // from the interface, nor while a game is loading, which covers FinalizeInit), every cache
+    // spawned pawns ordered by id, updates are only scheduled from inside the simulation (MP's
+    // Ticking, or ExecutingCmds outside a SaveAndReload - not from the interface, nor while a
+    // game is loading, which covers FinalizeInit; whether a long event is running is not used,
+    // since MP's post-load tick runs inside one on a joining client only), every cache
     // is regenerated synchronously at the end of FinalizeInit instead, and the static queues
     // are cleared when a new game component is made.
     [MpCompatFor("RedMattis.BetterPrerequisites")]
@@ -146,6 +148,9 @@ namespace Multiplayer.Compat
         private static Func<int> getBsTick;
         private static Action<int> setBsTick;
         private static FieldInfo currentLongEventField;
+        private static Func<bool> mpTicking;
+        private static Func<bool> mpExecutingCmds;
+        private static FieldInfo mpReloading;
         private static MethodInfo getCacheMethod;
 
         private static void PatchCacheDeterminism()
@@ -168,6 +173,20 @@ namespace Multiplayer.Compat
             getBsTick = AccessTools.MethodDelegate<Func<int>>(AccessTools.PropertyGetter(bsType, "Tick"));
             setBsTick = AccessTools.MethodDelegate<Action<int>>(AccessTools.Method(bsType, "SetTick"));
             currentLongEventField = AccessTools.Field(typeof(LongEventHandler), "currentEvent");
+            var mpType = AccessTools.TypeByName("Multiplayer.Client.Multiplayer");
+            var tickingGetter = mpType == null ? null : AccessTools.PropertyGetter(mpType, "Ticking");
+            var executingCmdsGetter = mpType == null ? null : AccessTools.PropertyGetter(mpType, "ExecutingCmds");
+            mpReloading = mpType == null ? null : AccessTools.Field(mpType, "reloading");
+            if (tickingGetter != null && executingCmdsGetter != null && mpReloading != null)
+            {
+                mpTicking = AccessTools.MethodDelegate<Func<bool>>(tickingGetter);
+                mpExecutingCmds = AccessTools.MethodDelegate<Func<bool>>(executingCmdsGetter);
+            }
+            else
+            {
+                mpReloading = null;
+                Log.Warning("MPCompat :: BigSmallFramework - could not find Multiplayer.Client.Multiplayer Ticking/ExecutingCmds/reloading, cache scheduling falls back to the interface check");
+            }
             getCacheMethod = AccessTools.Method(scalerType, "GetCache",
                 new[] { typeof(Pawn), typeof(bool), typeof(bool), typeof(int), typeof(bool) });
 
@@ -261,8 +280,18 @@ namespace Multiplayer.Compat
             if (!MP.IsInMultiplayer)
                 return true;
 
+            if (Current.ProgramState != ProgramState.Playing)
+                return false;
+
+            // Simulation only: a tickable is ticking, or a command executes outside a save-and-reload.
+            // Not "outside a long event": the tick MP runs once after every load (LoadPatch, "Inits all
+            // caches") runs inside the async LoadingLongEvent on a joining client but outside any long
+            // event on the host's SaveAndReload, so that check let the host schedule cache updates in
+            // that tick and the client drop them.
+            if (mpTicking != null && mpExecutingCmds != null && mpReloading != null)
+                return mpTicking() || (mpExecutingCmds() && !(bool)mpReloading.GetValue(null));
+
             return !MP.InInterface
-                   && Current.ProgramState == ProgramState.Playing
                    && currentLongEventField?.GetValue(null) == null;
         }
     }
