@@ -25,6 +25,10 @@ namespace Multiplayer.Compat
             PatchingUtilities.PatchPushPopRand("JobEffects.EffectsUtil:PlantBurst");
             PatchingUtilities.PatchPushPopRand("JobEffects.EffectsUtil:ResearchBurst");
             PatchingUtilities.PatchPushPopRand("JobEffects.EffectsUtil:EffortPuff");
+            // CompletionBurst.Spawn runs from a Frame.CompleteConstruction postfix (simulation) but
+            // returns early unless ShouldSpawnMotesAt (camera-dependent), then draws rect.RandomCell
+            // and four Rand.Range per dust puff - only the client seeing the site consumes them.
+            PatchingUtilities.PatchPushPopRand("JobEffects.CompletionBurst:Spawn");
         }
     }
 }
