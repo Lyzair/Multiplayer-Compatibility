@@ -41,6 +41,7 @@ Corruption: Core | [![url][steam]](https://steamcommunity.com/sharedfiles/filede
 Corruption: Psykers | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2547886449) [![url][repo]](https://github.com/Ogliss/Corruption.Psykers)
 Corruption: Worship | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2555397551) [![url][repo]](https://github.com/Ogliss/Corruption.Worship)
 Custom Prisoner Interactions | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2841231775) [![url][repo]](https://github.com/emipa606/CustomPrisonerInteractions)
+Custom Quest Framework | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2978572782) [![url][repo]](https://github.com/ying636/Custom-Quest-Framework)
 Cut plants before building | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1539025677) 
 Deep Storage | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1617282896) [![url][repo]](https://github.com/lilwhitemouse/RimWorld-LWM.DeepStorage)
 Netrve's DeepStorage GUI | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2169841018) [![url][repo]](https://github.com/Dakraid/RW_DSGUI/)
