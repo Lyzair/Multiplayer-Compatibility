@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using Multiplayer.API;
 using RimWorld;
@@ -57,6 +58,18 @@ namespace Multiplayer.Compat
     // bill (BillStack.AddBill) are synced by Multiplayer itself; Better Workbench Management's paste
     // and unlink are synced in ImprovedWorkbenches.cs; the repeat-mode menu goes through the vanilla
     // BillRepeatModeUtility.MakeConfigFloatMenu that Multiplayer watches.
+    //
+    // Stale queue: DrawLeftPart rebuilds its cached filteredBills from the table's BillStack only
+    // when the list is null or shouldRefreshFilter is set, and only the mod's own buttons set that
+    // flag. Every other change to the stack left the drawn queue out of date: a synced command that
+    // executes a tick after the click (including the Reorder and InsertBill redirects above), the
+    // other player's adds/deletes/reorders, bridge or vanilla paths, and - in single player too - a
+    // pawn finishing a "do X times" bill, which BillStack.Delete removes. A deleted bill stayed drawn
+    // with live buttons. Seen 2026-10-07: three bills added on the client through synced AddBill were
+    // in both stacks but never shown, even after reselecting the table (same table -> no ClearCache).
+    // A prefix on DrawLeftPart fingerprints the stack (count + bill identities in order) and raises
+    // the flag when it differs from the last frame, which covers every mutation path at a cost of
+    // one pass over a handful of bills per frame.
     [MpCompatFor("andromeda.nicebilltab")]
     public class NiceBillTab
     {
@@ -122,6 +135,15 @@ namespace Multiplayer.Compat
                 return;
             }
 
+            // Rebuild the cached queue whenever the bill stack changed outside the mod's own UI.
+            shouldRefreshFilterField = AccessTools.StaticFieldRefAccess<bool>(AccessTools.DeclaredField(drawerType, "shouldRefreshFilter"));
+            var drawLeftPart = AccessTools.DeclaredMethod(drawerType, "DrawLeftPart");
+            if (drawLeftPart == null)
+                Log.Error("MPCompat :: Nice Bill Tab: could not find TabBillsDrawer.DrawLeftPart, the bill queue will not refresh on outside bill changes.");
+            else
+                MpCompat.harmony.Patch(drawLeftPart,
+                    prefix: new HarmonyMethod(typeof(NiceBillTab), nameof(PreDrawLeftPart)));
+
             // +/- and suspend: watch the fields the row buttons write.
             syncBillFields = new[]
             {
@@ -153,7 +175,6 @@ namespace Multiplayer.Compat
             else
             {
                 draggedBillIndexField = AccessTools.StaticFieldRefAccess<int>(AccessTools.DeclaredField(drawerType, "draggedBillIndex"));
-                shouldRefreshFilterField = AccessTools.StaticFieldRefAccess<bool>(AccessTools.DeclaredField(drawerType, "shouldRefreshFilter"));
                 getDropIndex = AccessTools.MethodDelegate<Func<List<Bill>, Vector2, float, int>>(getDropIndexMethod);
                 MpCompat.harmony.Patch(handleBillDrop,
                     prefix: new HarmonyMethod(typeof(NiceBillTab), nameof(PreHandleBillDrop)));
@@ -186,6 +207,28 @@ namespace Multiplayer.Compat
                 MpCompat.harmony.Patch(setMaterialToBill,
                     prefix: new HarmonyMethod(typeof(NiceBillTab), nameof(PreSetMaterialToBill)));
             }
+        }
+
+        private static List<Bill> lastBillList;
+        private static int lastBillFingerprint;
+
+        // DrawLeftPart(Rect rect, Building_WorkTable SelTable)
+        private static void PreDrawLeftPart(Building_WorkTable SelTable)
+        {
+            var bills = SelTable?.billStack?.Bills;
+            if (bills == null)
+                return;
+
+            var fingerprint = bills.Count;
+            for (var i = 0; i < bills.Count; i++)
+                fingerprint = unchecked(fingerprint * 31 + RuntimeHelpers.GetHashCode(bills[i]));
+
+            if (ReferenceEquals(bills, lastBillList) && fingerprint == lastBillFingerprint)
+                return;
+
+            lastBillList = bills;
+            lastBillFingerprint = fingerprint;
+            shouldRefreshFilterField() = true;
         }
 
         // DrawBillPreview(Rect recipePreviewRect, Bill bill, bool selected, BillStatus status, bool dragging, bool drawButtons)
