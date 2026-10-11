@@ -87,7 +87,10 @@ namespace Multiplayer.Compat
         public NiceBillTab(ModContentPack mod)
         {
             PatchStatScan();
-            PatchBillQueue();
+            // TabBillsDrawer's static constructor reads ThingDefOf (defaultMaterial, whiteListIngredients);
+            // patching its methods here would run it before DefOfs are bound, logging "uninitialized DefOf"
+            // and leaving those readonly fields null for the whole session.
+            LongEventHandler.ExecuteWhenFinished(PatchBillQueue);
         }
 
         #region Load-time stat scan
