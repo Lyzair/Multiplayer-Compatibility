@@ -84,8 +84,12 @@ namespace Multiplayer.Compat
             }
 
             ownerSoulIdField = AccessTools.FieldRefAccess<string>(type, "ownerSoulID");
+            // delegateArgs is required: without it Harmony takes the open-instance stub's parameter
+            // types from Func<,>'s generic arguments, return type included, and the 2-parameter
+            // stub cannot bind to the 1-parameter delegate ("method arguments are incompatible").
             mapPortalGetGizmos = AccessTools.MethodDelegate<Func<MapPortal, IEnumerable<Gizmo>>>(
-                AccessTools.Method(typeof(MapPortal), nameof(MapPortal.GetGizmos)), virtualCall: false);
+                AccessTools.Method(typeof(MapPortal), nameof(MapPortal.GetGizmos)), virtualCall: false,
+                delegateArgs: [typeof(MapPortal)]);
 
             var skipIfOwnerless = new HarmonyMethod(typeof(OneWithDeath), nameof(SkipIfOwnerless));
             MpCompat.harmony.Patch(AccessTools.Method(type, "TryAutoLink"), prefix: skipIfOwnerless);
