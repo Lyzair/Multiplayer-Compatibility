@@ -1,12 +1,14 @@
+using System.Linq;
 using HarmonyLib;
 using Multiplayer.API;
+using RimWorld;
 using Verse;
 
 namespace Multiplayer.Compat
 {
     // Asimov (Neronix17.Asimov)
     //
-    // Root cause: Building_ChargepackCharger.GetGizmos() (in
+    // Root cause 1: Building_ChargepackCharger.GetGizmos() (in
     // 1.6/Source/Asimov/Buildings/Building_ChargepackCharger.cs, around line
     // 223-230) yields a "Begin Processing Early" Command_Action whose action is an inline
     // `delegate { processManualStart = true; }`. `processManualStart` is a Scribe_Values-saved
@@ -18,9 +20,28 @@ namespace Multiplayer.Compat
     // The lambda captures nothing but `this` (processManualStart is an instance field) so it
     // compiles to a plain private instance method with no closure class - same shape as
     // Drawbridges.cs/OutlandGenetics.cs.
+    //
+    // Root cause 2: the automaton assembler's ITab_AutoCrafter (1.6/Source/Asimov/UI/ITab_AutoCrafter.cs)
+    // writes Comp_AutoCrafter straight from the UI, and CompTick reads all of it:
+    //  - the recipe float menu option sets curRecipe, repeatTarget and calls ResetWorkTick (line 50-58);
+    //  - the delete button calls Comp_AutoCrafter.CancelRecipe (line 110), which also drops the ingredients;
+    //  - Utility_AutoProducerCard.DoConfigInterface (Utilities/AutoCrafterUtil.cs line 72-120): the
+    //    +/- buttons edit repeatMode/repeatCount/repeatTarget, and its repeat-mode button opens
+    //    DrawRepeatModeConfig, whose four float menu lambdas set repeatMode (and repeatTarget).
+    // (The commented-out repeat button in the tab is dead code.)
     [MpCompatFor("Neronix17.Asimov")]
     public class Asimov
     {
+        private static AccessTools.FieldRef<object, Def> recipeLambdaRecipe;
+        private static AccessTools.FieldRef<object, object> recipeLambdaOuter;
+        private static AccessTools.FieldRef<object, ITab> recipeLambdaTab;
+        private static System.Type autoCrafterCompType;
+        private static System.Type recipeDefType;
+        private static AccessTools.FieldRef<object, Def> curRecipeField;
+        private static AccessTools.FieldRef<object, int> repeatTargetField;
+        private static FastInvokeHandler resetWorkTick;
+        private static ISyncField[] repeatFields;
+
         public Asimov(ModContentPack mod)
         {
             LongEventHandler.ExecuteWhenFinished(Init);
@@ -32,14 +53,104 @@ namespace Multiplayer.Compat
             if (type == null)
             {
                 Log.Warning("MPCompat :: Asimov - could not find type Asimov.Building_ChargepackCharger, skipping");
+            }
+            else
+            {
+                // Sole action lambda in GetGizmos - not confirmed against the built DLL via monodis
+                // (not attempted here, following the same reasoning-from-capture-rules fallback used
+                // for Worldbuilder.cs), but there is only one lambda declared in this method so ordinal
+                // 0 is unambiguous regardless of compiled shape.
+                MpCompat.RegisterLambdaMethod(type, "GetGizmos", 0);
+            }
+
+            InitAutoCrafter();
+        }
+
+        private static void InitAutoCrafter()
+        {
+            autoCrafterCompType = AccessTools.TypeByName("Asimov.Comp_AutoCrafter");
+            var tabType = AccessTools.TypeByName("Asimov.ITab_AutoCrafter");
+            var cardType = AccessTools.TypeByName("Asimov.Utility_AutoProducerCard");
+            if (autoCrafterCompType == null || tabType == null || cardType == null)
+            {
+                Log.Warning("MPCompat :: Asimov - could not find Comp_AutoCrafter/ITab_AutoCrafter/Utility_AutoProducerCard, the auto crafter tab will not be synced");
                 return;
             }
 
-            // Sole action lambda in GetGizmos - not confirmed against the built DLL via monodis
-            // (not attempted here, following the same reasoning-from-capture-rules fallback used
-            // for Worldbuilder.cs), but there is only one lambda declared in this method so ordinal
-            // 0 is unambiguous regardless of compiled shape.
-            MpCompat.RegisterLambdaMethod(type, "GetGizmos", 0);
+            recipeDefType = AccessTools.TypeByName("Asimov.AutomatonRecipeDef");
+            curRecipeField = AccessTools.FieldRefAccess<Def>(autoCrafterCompType, "curRecipe");
+            repeatTargetField = AccessTools.FieldRefAccess<int>(autoCrafterCompType, "repeatTarget");
+            resetWorkTick = MethodInvoker.GetHandler(AccessTools.DeclaredMethod(autoCrafterCompType, "ResetWorkTick"));
+
+            // Recipe option: <FillTab>b__2, in the display class holding `recipe` and the outer closure
+            // (which holds the tab). The tab itself has no sync worker, so the option is redirected to a
+            // synced method taking the comp and the recipe.
+            MP.RegisterSyncMethod(typeof(Asimov), nameof(SyncedSetRecipe));
+            var recipeLambda = MpMethodUtil.GetLambda(tabType, "FillTab", MethodType.Normal, null, 2);
+            var closureType = recipeLambda.DeclaringType;
+            recipeLambdaRecipe = AccessTools.FieldRefAccess<Def>(closureType, "recipe");
+            var outerField = AccessTools.DeclaredField(closureType, "CS$<>8__locals1");
+            recipeLambdaOuter = AccessTools.FieldRefAccess<object>(closureType, "CS$<>8__locals1");
+            recipeLambdaTab = AccessTools.FieldRefAccess<ITab>(outerField.FieldType, "<>4__this");
+            MpCompat.harmony.Patch(recipeLambda, prefix: new HarmonyMethod(typeof(Asimov), nameof(PreSetRecipeOption)));
+
+            // Delete button.
+            MP.RegisterSyncMethod(autoCrafterCompType, "CancelRecipe");
+
+            // Repeat mode float menu: every lambda captures only the comp.
+            MpCompat.RegisterLambdaDelegate(cardType, "DrawRepeatModeConfig", new[] { "comp" }, 0, 1, 2, 3);
+
+            // +/- buttons.
+            repeatFields = new[]
+            {
+                MP.RegisterSyncField(autoCrafterCompType, "repeatMode"),
+                MP.RegisterSyncField(autoCrafterCompType, "repeatCount"),
+                MP.RegisterSyncField(autoCrafterCompType, "repeatTarget"),
+            };
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(cardType, "DoConfigInterface"),
+                prefix: new HarmonyMethod(typeof(Asimov), nameof(PreDoConfigInterface)),
+                finalizer: new HarmonyMethod(typeof(Asimov), nameof(FinalizeDoConfigInterface)));
+        }
+
+        private static bool PreSetRecipeOption(object __instance)
+        {
+            if (!MP.IsInMultiplayer || MP.IsExecutingSyncCommand)
+                return true;
+
+            var tab = recipeLambdaTab(recipeLambdaOuter(__instance));
+            var comp = (tab?.SelThing as ThingWithComps)?.AllComps.FirstOrDefault(c => autoCrafterCompType.IsInstanceOfType(c));
+            if (comp != null)
+                SyncedSetRecipe(comp, recipeLambdaRecipe(__instance)?.defName);
+            return false;
+        }
+
+        // The recipe goes by defName: the parameter cannot be typed AutomatonRecipeDef here, and MP needs the
+        // concrete def type to look a def up.
+        private static void SyncedSetRecipe(ThingComp comp, string recipeDefName)
+        {
+            var recipe = recipeDefName == null ? null : GenDefDatabase.GetDefSilentFail(recipeDefType, recipeDefName, false);
+            if (comp == null || recipe == null || curRecipeField(comp) == recipe)
+                return;
+            curRecipeField(comp) = recipe;
+            repeatTargetField(comp) = 0;
+            resetWorkTick(comp);
+        }
+
+        private static void PreDoConfigInterface(ThingComp comp, ref bool __state)
+        {
+            if (!MP.IsInMultiplayer || comp == null)
+                return;
+
+            MP.WatchBegin();
+            __state = true;
+            foreach (var field in repeatFields)
+                field.Watch(comp);
+        }
+
+        private static void FinalizeDoConfigInterface(bool __state)
+        {
+            if (__state)
+                MP.WatchEnd();
         }
     }
 }
