@@ -157,6 +157,7 @@ ZombieLand | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/
 
 
 WIP. Feel free to PR more if you want them included in Multiplayer Compatibility Release [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1629973374)
+[Og] Recruit Guest | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3719628649)
 
 [repo]: https://i.imgur.com/lMH6WZV.png
 [steam]: https://i.imgur.com/XEAiSka.png
