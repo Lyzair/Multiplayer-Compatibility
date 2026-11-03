@@ -24,6 +24,11 @@ namespace Multiplayer.Compat
         {
             var gameType = AccessTools.TypeByName("VPEPsycastMentorship.VPEPMGame");
             MP.RegisterSyncMethod(AccessTools.Method(gameType, "Break"));
+
+            // Building_PsyMentorSpot.GetGizmos: the hide/show marker toggle flips the saved
+            // `invisible` field and regenerates the map mesh. Display only, but saved state that
+            // would differ per client. isActive (0), toggleAction (1).
+            MpCompat.RegisterLambdaMethod("VPEPsycastMentorship.Building_PsyMentorSpot", "GetGizmos", 1);
         }
     }
 }
