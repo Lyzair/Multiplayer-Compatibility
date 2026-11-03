@@ -1,4 +1,6 @@
 ﻿using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
 using Multiplayer.API;
 using RimWorld;
@@ -43,6 +45,40 @@ namespace Multiplayer.Compat
             {
                 MP.RegisterSyncMethod(AccessTools.DeclaredMethod("Hospitality.CompVendingMachine:SetEmptyThreshold"));
             }
+
+            // Guest join request letter (IncidentWorker_HappyGuestJoins). Option_Accept's lambda
+            // (<get_Option_Accept>b__7_0, ordinal 0, captures only the letter) recruits the guest via
+            // GuestUtility.Adopt and removes the letter; Multiplayer does not sync mod letter types,
+            // so the guest joined on the clicking peer only. The whole lambda is synced so the
+            // letter goes away everywhere; its CameraJumper.TryJump stays with the issuing player.
+            // Reject is vanilla's ChoiceLetter.Option_Reject, which Multiplayer already syncs.
+            {
+                var type = AccessTools.TypeByName("Hospitality.ChoiceLetter_GuestJoinRequest");
+                var accept = MpMethodUtil.GetLambda(type, "Option_Accept", MethodType.Getter, null, 0);
+                ChoiceLetterSync.RegisterOptionMethod(accept);
+                MpCompat.harmony.Patch(accept, transpiler: new HarmonyMethod(typeof(Hospitality), nameof(JumpOnlyForIssuerTranspiler)));
+            }
+
+            // Visitor arrival "may we come" dialog. ShowAskMayComeDialog runs inside the visitor
+            // incident on every peer and opens a Dialog_NodeTree whose options (allow, refuse,
+            // refuse until guest beds exist, don't ask again) spawn the group, reschedule the visit
+            // or write the map component - and nothing synced the button press, so only the clicking
+            // peer's colony got the visitors. Registering the opener makes Multiplayer send the
+            // pressed option's index and press it on every peer's copy of the dialog.
+            MP.RegisterSyncDialogNodeTree(AccessTools.DeclaredMethod("Hospitality.IncidentWorker_VisitorGroup:ShowAskMayComeDialog"));
+        }
+
+        private static IEnumerable<CodeInstruction> JumpOnlyForIssuerTranspiler(IEnumerable<CodeInstruction> instr, MethodBase baseMethod)
+            => instr.ReplaceMethod(
+                AccessTools.DeclaredMethod(typeof(CameraJumper), nameof(CameraJumper.TryJump), new[] { typeof(IntVec3), typeof(Map), typeof(CameraJumper.MovementMode) }),
+                AccessTools.DeclaredMethod(typeof(Hospitality), nameof(TryJumpForIssuer)),
+                baseMethod,
+                expectedReplacements: 1);
+
+        private static void TryJumpForIssuer(IntVec3 cell, Map map, CameraJumper.MovementMode mode)
+        {
+            if (!MP.IsInMultiplayer || !MP.IsExecutingSyncCommand || MP.IsExecutingSyncCommandIssuedBySelf)
+                CameraJumper.TryJump(cell, map, mode);
         }
 
         private static void LatePatch()
