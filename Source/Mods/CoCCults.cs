@@ -47,8 +47,13 @@ namespace Multiplayer.Compat
     // dialog stays local; Accept sends the final selection (transporters + per-transferable things and
     // counts) and every peer rebuilds the transferables and runs TryAccept on a hidden dialog instance.
     // The transporter's "Cancel load" gizmo lambda calls CancelLoad() directly and is synced as well.
-    // Not covered: CompLaunchablePawn's launch (TryLaunch with a PawnFlyerArrivalAction from the world
-    // targeter float menu) - it needs sync workers for the mod's arrival actions.
+    //
+    // Root cause 4 - the Byakhee launch: CompLaunchablePawn's take-off gizmo opens the world targeter, and
+    // every destination (direct pick, float menu option, "contents will be lost") ends in
+    // CompLaunchablePawn.TryLaunch(tile, PawnFlyerArrivalAction), which despawns the pawns into
+    // PawnFlyersLeaving skyfallers on the clicking client only. Synced the way MP syncs vanilla
+    // CompLaunchable.TryLaunch: the arrival action is sent exposed (every PawnFlyerArrivalAction subclass is
+    // IExposable with a parameterless constructor and saves all its fields; null = contents lost).
     [MpCompatFor("zal.cocc")]
     public class CoCCults
     {
@@ -79,6 +84,12 @@ namespace Multiplayer.Compat
             MP.RegisterSyncMethod(AccessTools.Method(type, "NightmareEvent"));
 
             InitLoadTransporters();
+
+            var launchableType = AccessTools.TypeByName("CultOfCthulhu.CompLaunchablePawn");
+            if (launchableType == null)
+                Log.Warning("MPCompat :: CoCCults - could not find CultOfCthulhu.CompLaunchablePawn, launching will not be synced");
+            else
+                MP.RegisterSyncMethod(launchableType, "TryLaunch").ExposeParameter(1);
         }
 
         private static Type loadDialogType;
