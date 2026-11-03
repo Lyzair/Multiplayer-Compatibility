@@ -140,6 +140,8 @@ public class ARimWorldOfMagic
             MP.RegisterSyncMethodLambda(typeof(Building_60mmMortar), nameof(Building_60mmMortar.GetGizmos), 0);
             // Replicate thing, remove replication bills (1)
             MpCompat.RegisterLambdaMethod(typeof(Building_TMArcaneForge), nameof(Building_TMArcaneForge.GetGizmos), 0, 1);
+            // Cancel polymorph: isActive (0), toggleAction (1) sets temporary/ticksLeft so the next tick reverts the pawn
+            MpCompat.RegisterLambdaMethod(typeof(CompPolymorph), nameof(CompPolymorph.CompGetGizmosExtra), 1);
         }
 
         #endregion
