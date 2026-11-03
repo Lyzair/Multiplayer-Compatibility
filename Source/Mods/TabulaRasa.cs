@@ -1,5 +1,10 @@
+using System;
+using System.Collections;
+using System.Linq;
+using System.Reflection;
 using HarmonyLib;
 using Multiplayer.API;
+using RimWorld;
 using Verse;
 
 namespace Multiplayer.Compat
@@ -28,6 +33,11 @@ namespace Multiplayer.Compat
             PatchCompTransformThing();
             PatchCompShield();
             PatchHediffBasicConversion();
+            PatchCompRecall();
+            PatchCompTeleporter();
+            PatchCompRenameable();
+            PatchGeneHediffActivator();
+            PatchCompExtraGraphics();
         }
 
         // Building_Switcher.GetGizmos() (Buildings/Building_Switcher.cs) binds its Command_Action
@@ -120,6 +130,195 @@ namespace Multiplayer.Compat
             }
 
             MP.RegisterSyncMethod(type, "TryConvert");
+        }
+
+        // Comp_Recall.DestinationFloatMenuOptions() (Comps/Comp_Recall.cs): each "Set Destination"
+        // option's lambda assigns the Scribe-saved `target` directly; the recall gizmo then orders
+        // the synced TryTakeOrderedJob, whose job reads `target` - unsynced, the host recalls to
+        // its own stale destination. Lambda captures `receiver` + `<>4__this` (worn apparel comp,
+        // synced through the wearer).
+        private static void PatchCompRecall()
+        {
+            var type = AccessTools.TypeByName("TabulaRasa.Comp_Recall");
+            if (type == null)
+            {
+                Log.Warning("MPCompat :: TabulaRasa - could not find type TabulaRasa.Comp_Recall, skipping");
+                return;
+            }
+
+            MpCompat.RegisterLambdaDelegate(type, "DestinationFloatMenuOptions", 0);
+        }
+
+        // Comp_Teleporter (Comps/Comp_Teleporter.cs): the "Send" gizmo's float menu calls
+        // TeleportToDestination(Thing) - moves every thing on the pad to the receiver. The pawn
+        // float menu (CompFloatMenuOptions) sets `target = receiver` before ordering the synced
+        // TryTakeOrderedJob, same stale-target shape as Comp_Recall, so the whole lambda is synced.
+        private static void PatchCompTeleporter()
+        {
+            var type = AccessTools.TypeByName("TabulaRasa.Comp_Teleporter");
+            if (type == null)
+            {
+                Log.Warning("MPCompat :: TabulaRasa - could not find type TabulaRasa.Comp_Teleporter, skipping");
+                return;
+            }
+
+            MP.RegisterSyncMethod(type, "TeleportToDestination");
+            MpCompat.RegisterLambdaDelegate(type, "CompFloatMenuOptions", 0);
+        }
+
+        // Comp_Renameable's gizmo (and PostSpawnSetup) opens TabulaRasa.Dialog_NameThing, whose
+        // DoWindowContents "OK" writes the Scribe-saved Comp_Renameable.customLabel directly.
+        // Synced as a field watched around the dialog's frame.
+        private static ISyncField renameableLabelField;
+        private static Type renameableType;
+        private static AccessTools.FieldRef<object, Thing> nameDialogThing;
+
+        private static void PatchCompRenameable()
+        {
+            renameableType = AccessTools.TypeByName("TabulaRasa.Comp_Renameable");
+            var dialogType = AccessTools.TypeByName("TabulaRasa.Dialog_NameThing");
+            if (renameableType == null || dialogType == null)
+            {
+                Log.Warning("MPCompat :: TabulaRasa - could not find type TabulaRasa.Comp_Renameable or TabulaRasa.Dialog_NameThing, skipping");
+                return;
+            }
+
+            renameableLabelField = MP.RegisterSyncField(renameableType, "customLabel");
+            nameDialogThing = AccessTools.FieldRefAccess<Thing>(dialogType, "thing");
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(dialogType, "DoWindowContents"),
+                prefix: new HarmonyMethod(typeof(TabulaRasa), nameof(PreNameDialog)),
+                postfix: new HarmonyMethod(typeof(TabulaRasa), nameof(PostNameDialog)));
+        }
+
+        private static void PreNameDialog(Window __instance, ref bool __state)
+        {
+            if (!MP.IsInMultiplayer || nameDialogThing(__instance) is not ThingWithComps thing)
+                return;
+
+            var comp = thing.AllComps.FirstOrDefault(c => renameableType.IsInstanceOfType(c));
+            if (comp == null)
+                return;
+
+            MP.WatchBegin();
+            renameableLabelField.Watch(comp);
+            __state = true;
+        }
+
+        private static void PostNameDialog(bool __state)
+        {
+            if (__state)
+                MP.WatchEnd();
+        }
+
+        // Gene_HediffActivator.GetGizmos() (Genes/Gene_HediffActivator.cs): the gizmo lambda
+        // calls ApplyHediff(modExt.hediff) and sets the Scribe-saved cooldownTicks. The display
+        // class also captures the def's DefModExtension, which has no sync worker, so the lambda
+        // is replaced in MP by a synced helper that re-reads the extension from gene.def.
+        private static Type geneHediffActivatorType;
+        private static Type geneHediffActivatorExtType;
+        private static AccessTools.FieldRef<object, object> geneLambdaThis;
+        private static AccessTools.FieldRef<object, int> geneCooldownTicks;
+        private static AccessTools.FieldRef<object, HediffDef> geneExtHediff;
+        private static AccessTools.FieldRef<object, int> geneExtCooldown;
+        private static MethodInfo geneApplyHediff;
+
+        private static void PatchGeneHediffActivator()
+        {
+            geneHediffActivatorType = AccessTools.TypeByName("TabulaRasa.Gene_HediffActivator");
+            geneHediffActivatorExtType = AccessTools.TypeByName("TabulaRasa.DefModExt_GeneHediffActivator");
+            if (geneHediffActivatorType == null || geneHediffActivatorExtType == null)
+            {
+                Log.Warning("MPCompat :: TabulaRasa - could not find type TabulaRasa.Gene_HediffActivator or its DefModExtension, skipping");
+                return;
+            }
+
+            var lambda = MpMethodUtil.GetLambda(geneHediffActivatorType, "GetGizmos", lambdaOrdinal: 0);
+            geneLambdaThis = AccessTools.FieldRefAccess<object>(lambda.DeclaringType, "<>4__this");
+            geneCooldownTicks = AccessTools.FieldRefAccess<int>(geneHediffActivatorType, "cooldownTicks");
+            geneExtHediff = AccessTools.FieldRefAccess<HediffDef>(geneHediffActivatorExtType, "hediff");
+            geneExtCooldown = AccessTools.FieldRefAccess<int>(geneHediffActivatorExtType, "cooldown");
+            geneApplyHediff = AccessTools.DeclaredMethod(geneHediffActivatorType, "ApplyHediff", [typeof(HediffDef)]);
+
+            MP.RegisterSyncMethod(typeof(TabulaRasa), nameof(SyncedActivateGene));
+            MpCompat.harmony.Patch(lambda, prefix: new HarmonyMethod(typeof(TabulaRasa), nameof(PreGeneActivate)));
+        }
+
+        private static bool PreGeneActivate(object __instance)
+        {
+            if (!MP.IsInMultiplayer)
+                return true;
+
+            SyncedActivateGene(geneLambdaThis(__instance) as Gene);
+            return false;
+        }
+
+        private static void SyncedActivateGene(Gene gene)
+        {
+            if (gene == null || !geneHediffActivatorType.IsInstanceOfType(gene))
+                return;
+
+            var ext = gene.def.modExtensions?.FirstOrDefault(e => geneHediffActivatorExtType.IsInstanceOfType(e));
+            if (ext == null)
+                return;
+
+            geneApplyHediff.Invoke(gene, [geneExtHediff(ext)]);
+            geneCooldownTicks(gene) = geneExtCooldown(ext);
+        }
+
+        // Comp_ExtraGraphics.SelectableGraphicListing() (Comps/Comp_ExtraGraphics.cs): each float
+        // menu option calls SetGraphic(egd) - writes the Scribe-saved newGraphicPath /
+        // newGraphicSinglePath - and dirties the map mesh. Cosmetic, but saved state that would
+        // differ per client. ExtraGraphicDetails has no sync worker, so it is sent as its index
+        // in the comp's Props.extraGraphics.
+        private static AccessTools.FieldRef<object, object> extraGraphicsLambdaThis;
+        private static AccessTools.FieldRef<object, object> extraGraphicsLambdaDetails;
+        private static AccessTools.FieldRef<object, IList> extraGraphicsList;
+        private static MethodInfo extraGraphicsSetGraphic;
+
+        private static void PatchCompExtraGraphics()
+        {
+            var type = AccessTools.TypeByName("TabulaRasa.Comp_ExtraGraphics");
+            var propsType = AccessTools.TypeByName("TabulaRasa.CompProperties_ExtraGraphics");
+            var detailsType = AccessTools.TypeByName("TabulaRasa.ExtraGraphicDetails");
+            if (type == null || propsType == null || detailsType == null)
+            {
+                Log.Warning("MPCompat :: TabulaRasa - could not find type TabulaRasa.Comp_ExtraGraphics or its props, skipping");
+                return;
+            }
+
+            var lambda = MpMethodUtil.GetLambda(type, "SelectableGraphicListing", lambdaOrdinal: 0);
+            extraGraphicsLambdaThis = AccessTools.FieldRefAccess<object>(lambda.DeclaringType, "<>4__this");
+            extraGraphicsLambdaDetails = AccessTools.FieldRefAccess<object>(lambda.DeclaringType, "egd");
+            extraGraphicsList = AccessTools.FieldRefAccess<IList>(propsType, "extraGraphics");
+            extraGraphicsSetGraphic = AccessTools.DeclaredMethod(type, "SetGraphic", [detailsType]);
+
+            MP.RegisterSyncMethod(typeof(TabulaRasa), nameof(SyncedSetExtraGraphic));
+            MpCompat.harmony.Patch(lambda, prefix: new HarmonyMethod(typeof(TabulaRasa), nameof(PreSelectExtraGraphic)));
+        }
+
+        private static bool PreSelectExtraGraphic(object __instance)
+        {
+            if (!MP.IsInMultiplayer)
+                return true;
+
+            if (extraGraphicsLambdaThis(__instance) is ThingComp comp)
+            {
+                var index = extraGraphicsList(comp.props)?.IndexOf(extraGraphicsLambdaDetails(__instance)) ?? -1;
+                if (index >= 0)
+                    SyncedSetExtraGraphic(comp, index);
+            }
+
+            return false;
+        }
+
+        private static void SyncedSetExtraGraphic(ThingComp comp, int index)
+        {
+            var list = comp?.props == null ? null : extraGraphicsList(comp.props);
+            if (list == null || index < 0 || index >= list.Count)
+                return;
+
+            extraGraphicsSetGraphic.Invoke(comp, [list[index]]);
+            comp.parent.Map?.mapDrawer.MapMeshDirty(comp.parent.Position, (ulong)MapMeshFlagDefOf.Things | (ulong)MapMeshFlagDefOf.Buildings);
         }
 
         // Comp_ClusterGrower.CompGetGizmosExtra() (Comps/Comp_ClusterGrower.cs) was investigated
