@@ -154,6 +154,7 @@ Vanilla Expanded Framework and other Vanilla Expanded mods | [![url][steam]](htt
 Vanilla Factions Expanded - Classical | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2787850474) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaFactionsExpanded-Classical)
 Vanilla Factions Expanded - Empire | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2938820380) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaFactionsExpanded-Empire)
 ZombieLand | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=928376710) [![url][repo]](https://github.com/pardeike/Zombieland)
+Karma & Reputation | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3750130764)
 
 
 WIP. Feel free to PR more if you want them included in Multiplayer Compatibility Release [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1629973374)
