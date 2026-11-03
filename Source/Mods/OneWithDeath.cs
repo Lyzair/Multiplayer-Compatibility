@@ -10,6 +10,8 @@ using Multiplayer.API;
 using RimWorld;
 using UnityEngine;
 using Verse;
+using Verse.AI;
+using Verse.Sound;
 
 namespace Multiplayer.Compat
 {
@@ -75,10 +77,37 @@ namespace Multiplayer.Compat
     //   and sent together, with the trait/xenotype/skill filters as defs and ints.
     // - Dialog_SetRitualCounter (dev action) writes RitualTracker_GameComponent.timesRitualCompleted:
     //   sync field, watched around the dialog.
-    // Not synced, by design or still open: Dialog_ManageUndeadGenes edits mod settings (local per
-    // player, compared on join); the Enduvia ritual reads soul files from the local disk and keeps
-    // its choice in static RitualGlobalData only on the choosing peer (structural). Not audited yet:
-    // the control group, shambler settings, forge and Book of the Dead ability bar dialogs.
+    // - Necromancy abilities live in PawnComp_Necromancer.necromancyAbilities, not in
+    //   pawn.abilities, so Multiplayer's Ability reader (pawn.abilities by Id) returns null and
+    //   every cast from a client (Command_Ability, the QueueCastingJob delegate, the verb's
+    //   OrderForceTarget) is dropped. An explicit Ability worker (same wire format: pawn + Id) and
+    //   an implicit Ability_Necromancy one fall back to that list.
+    // - Control groups: Pawn_NecromancerTracker (by its pawn), UndeadControlGroup (tracker + index)
+    //   and Gizmo_NecromancerControls (tracker + group) workers; the gizmo's skip/move/new-group
+    //   float-menu delegates, EnrageShamblers, the group settings' MaxUndeadPerGroup setter and
+    //   RedistributeExcessUndead, and Dialog_AssignUndeadToGroup's inline members.Remove/Add.
+    // - Shamblers: Dialog_ShamblerSettings.TrySkipShambler (CellFinder draws) via a synced static.
+    // - Lesser undead: the four Gizmo_LesserUndeadControls toggles (flip a field, then
+    //   UpdateShouldFeed + EndCurrentJob on every lesser undead) through a synced static; the
+    //   settings dialog's spawn limit and hunger checkboxes as watched sync fields, its area menus
+    //   through a synced static.
+    // - Servitor auto-transfer/direction/cancel gizmos, servitor and necrotic-energy thresholds and
+    //   the unsafe-casting toggle (watched sync fields), HediffComp_NecroticLink.SetNecromancer.
+    // - Forges (NecromancerForge/OverseerForge, drawn in ITab_UndeadForge): the UI writes points,
+    //   experience, the upgrades dictionary and activeOverseerMods inline and calls several comp
+    //   methods. In MP each draw and each reset confirmation is a scope: the comp state is captured
+    //   before, minion pushes are deferred, and a change is reverted locally and sent as one synced
+    //   state (experience as a delta). The overseer tab's per-frame PullUpdatesFromNecromancer
+    //   (adds hediffs) is skipped in MP UI; the simulation still pulls on every push.
+    // - Dialog_SoulOrbUpgrade.PerformTransfer, Dialog_DeceasedUndead.TeleportCorpse,
+    //   Dialog_DimensionEffects.ExecuteChangeWeather, the dimension stabilizer upgrade and the dev
+    //   dimension level, the dev pocket-map destroy, the Book of the Dead ability-bar checkboxes.
+    // - Enduvia ritual: the soul choice lives in static RitualGlobalData on the choosing peer only,
+    //   read by the outcome toil. When the ritual dialog opens, the choice (serialized with the
+    //   mod's own soul string format) is sent as a synced command that sets the statics on every
+    //   peer. A client joining while a ritual runs still lacks them (the mod keeps them unsaved).
+    // Not synced, by design: Dialog_ManageUndeadGenes and the colonist-bar hide toggles edit mod
+    // settings (local per player); saved-soul files on disk stay per machine.
     [MpCompatFor("6224y.onewithdeath")]
     public class OneWithDeath
     {
@@ -113,6 +142,16 @@ namespace Multiplayer.Compat
             PatchArmyManagement();
             PatchCorpseScanner();
             PatchRitualCounter();
+
+            PatchNecromancerTracker();
+            PatchControlGroups();
+            PatchShamblers();
+            PatchLesserUndead();
+            PatchEnergyGizmos();
+            PatchForges();
+            PatchSmallDialogs();
+            PatchBookOfTheDead();
+            PatchEnduviaSoul();
         }
 
         private static void PatchOwnerlessDimensionalCore()
@@ -894,5 +933,997 @@ namespace Multiplayer.Compat
         }
 
         #endregion
+        #region Necromancer tracker and necromancy abilities
+
+        private static Type trackerType;
+        private static Type necroCompType;
+        private static Type necroImplantType;
+        private static Type necromancyAbilityType;
+        private static FieldInfo trackerPawnField;
+        private static FieldInfo trackerControlGroupsField;
+        private static FieldInfo necroCompTrackerField;
+        private static FieldInfo necroCompAbilitiesField;
+        private static FieldInfo implantTrackerField;
+
+        private static void PatchNecromancerTracker()
+        {
+            trackerType = AccessTools.TypeByName("OneWithDeath.Pawn_NecromancerTracker");
+            necroCompType = AccessTools.TypeByName("OneWithDeath.PawnComp_Necromancer");
+            necroImplantType = AccessTools.TypeByName("OneWithDeath.Hediff_NecromancerImplant");
+            necromancyAbilityType = AccessTools.TypeByName("OneWithDeath.Ability_Necromancy");
+            trackerPawnField = AccessTools.Field(trackerType, "pawn");
+            trackerControlGroupsField = AccessTools.Field(trackerType, "controlGroups");
+            necroCompTrackerField = AccessTools.Field(necroCompType, "tracker");
+            necroCompAbilitiesField = AccessTools.Field(necroCompType, "necromancyAbilities");
+            implantTrackerField = AccessTools.Field(necroImplantType, "tracker");
+
+            MP.RegisterSyncWorker<object>(SyncNecromancerTracker, trackerType);
+            MP.RegisterSyncWorker<Ability>(SyncAbility);
+            MP.RegisterSyncWorker<object>(SyncNecromancyAbility, necromancyAbilityType, isImplicit: true);
+        }
+
+        private static object TrackerOf(Pawn pawn)
+        {
+            if (pawn == null)
+                return null;
+            var comp = pawn.AllComps.FirstOrDefault(c => necroCompType.IsInstanceOfType(c));
+            var tracker = comp == null ? null : necroCompTrackerField.GetValue(comp);
+            if (tracker != null)
+                return tracker;
+            var implant = pawn.health?.hediffSet?.hediffs.FirstOrDefault(h => necroImplantType.IsInstanceOfType(h));
+            return implant == null ? null : implantTrackerField.GetValue(implant);
+        }
+
+        private static Pawn TrackerPawn(object tracker) => tracker == null ? null : (Pawn)trackerPawnField.GetValue(tracker);
+
+        private static IList ControlGroups(object tracker) => tracker == null ? null : (IList)trackerControlGroupsField.GetValue(tracker);
+
+        private static void SyncNecromancerTracker(SyncWorker sync, ref object tracker)
+        {
+            if (sync.isWriting)
+                sync.Write(TrackerPawn(tracker));
+            else
+                tracker = TrackerOf(sync.Read<Pawn>());
+        }
+
+        private static Ability FindAbility(Pawn pawn, int id)
+        {
+            if (pawn == null)
+                return null;
+            var ability = pawn.abilities?.AllAbilitiesForReading.Find(a => a.Id == id);
+            if (ability != null)
+                return ability;
+            var comp = pawn.AllComps.FirstOrDefault(c => necroCompType.IsInstanceOfType(c));
+            if (comp == null || necroCompAbilitiesField.GetValue(comp) is not IEnumerable abilities)
+                return null;
+            return abilities.Cast<Ability>().FirstOrDefault(a => a != null && a.Id == id);
+        }
+
+        private static void SyncAbility(SyncWorker sync, ref Ability ability)
+        {
+            if (sync.isWriting)
+            {
+                sync.Write(ability?.pawn);
+                sync.Write(ability?.Id ?? -1);
+            }
+            else
+            {
+                var pawn = sync.Read<Pawn>();
+                var id = sync.Read<int>();
+                ability = FindAbility(pawn, id);
+            }
+        }
+
+        // Runs after Multiplayer's own Ability worker, which cannot find these abilities.
+        private static void SyncNecromancyAbility(SyncWorker sync, ref object ability)
+        {
+            if (sync.isWriting)
+            {
+                sync.Write(((Ability)ability)?.pawn);
+                sync.Write(((Ability)ability)?.Id ?? -1);
+            }
+            else
+            {
+                var pawn = sync.Read<Pawn>();
+                var id = sync.Read<int>();
+                ability = FindAbility(pawn, id);
+            }
+        }
+
+        #endregion
+
+        #region Control groups
+
+        private static Type controlGroupType;
+        private static Type controlsGizmoType;
+        private static FieldInfo groupTrackerField;
+        private static FieldInfo groupMembersField;
+        private static FieldInfo gizmoTrackerField;
+        private static FieldInfo gizmoGroupField;
+        private static FieldInfo assignDialogTrackerField;
+        private static Window drawingAssignDialog;
+
+        private static void PatchControlGroups()
+        {
+            controlGroupType = AccessTools.Inner(trackerType, "UndeadControlGroup");
+            controlsGizmoType = AccessTools.TypeByName("OneWithDeath.Gizmo_NecromancerControls");
+            groupTrackerField = AccessTools.Field(controlGroupType, "tracker");
+            groupMembersField = AccessTools.Field(controlGroupType, "members");
+            gizmoTrackerField = AccessTools.Field(controlsGizmoType, "tracker");
+            gizmoGroupField = AccessTools.Field(controlsGizmoType, "group");
+
+            MP.RegisterSyncWorker<object>(SyncControlGroup, controlGroupType);
+            MP.RegisterSyncWorker<object>(SyncNecromancerControlsGizmo, controlsGizmoType);
+
+            // Ordinals 1-3: "Skip undead to necromancer", "Move to <new group>", "Move to <existing group>";
+            // 0 only opens the group settings dialog.
+            MpCompat.RegisterLambdaDelegate(controlsGizmoType, nameof(Gizmo.GizmoOnGUI), 1, 2, 3);
+
+            MP.RegisterSyncMethod(AccessTools.PropertySetter(controlGroupType, "MaxUndeadPerGroup"));
+            MP.RegisterSyncMethod(AccessTools.DeclaredMethod(controlGroupType, "RedistributeExcessUndead"));
+
+            var assignDialogType = AccessTools.TypeByName("OneWithDeath.Dialog_AssignUndeadToGroup");
+            assignDialogTrackerField = AccessTools.Field(assignDialogType, "tracker");
+            var type = typeof(OneWithDeath);
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(assignDialogType, nameof(Window.DoWindowContents)),
+                prefix: new HarmonyMethod(type, nameof(PreAssignDraw)),
+                finalizer: new HarmonyMethod(type, nameof(FinalizeAssignDraw)),
+                transpiler: new HarmonyMethod(type, nameof(RerouteAssignMembers)));
+            MP.RegisterSyncMethod(type, nameof(SyncedAssignToGroup));
+        }
+
+        private static void SyncControlGroup(SyncWorker sync, ref object group)
+        {
+            if (sync.isWriting)
+            {
+                var tracker = group == null ? null : groupTrackerField.GetValue(group);
+                sync.Write(TrackerPawn(tracker));
+                sync.Write(tracker == null ? -1 : ControlGroups(tracker).IndexOf(group));
+            }
+            else
+            {
+                var groups = ControlGroups(TrackerOf(sync.Read<Pawn>()));
+                var index = sync.Read<int>();
+                group = groups != null && index >= 0 && index < groups.Count ? groups[index] : null;
+            }
+        }
+
+        private static void SyncNecromancerControlsGizmo(SyncWorker sync, ref object gizmo)
+        {
+            if (sync.isWriting)
+            {
+                var tracker = gizmoTrackerField.GetValue(gizmo);
+                sync.Write(TrackerPawn(tracker));
+                sync.Write(tracker == null ? -1 : ControlGroups(tracker).IndexOf(gizmoGroupField.GetValue(gizmo)));
+            }
+            else
+            {
+                var tracker = TrackerOf(sync.Read<Pawn>());
+                var groups = ControlGroups(tracker);
+                var index = sync.Read<int>();
+                gizmo = groups != null && index >= 0 && index < groups.Count
+                    ? Activator.CreateInstance(controlsGizmoType, tracker, groups[index])
+                    : null;
+            }
+        }
+
+        private static IEnumerable<CodeInstruction> RerouteAssignMembers(IEnumerable<CodeInstruction> instr, MethodBase original)
+        {
+            var listRemove = AccessTools.DeclaredMethod(typeof(List<Pawn>), nameof(List<Pawn>.Remove));
+            var listAdd = AccessTools.DeclaredMethod(typeof(List<Pawn>), nameof(List<Pawn>.Add));
+            int removes = 0, adds = 0;
+
+            foreach (var ci in instr)
+            {
+                if (ci.Calls(listRemove))
+                {
+                    ci.opcode = OpCodes.Call;
+                    ci.operand = AccessTools.DeclaredMethod(typeof(OneWithDeath), nameof(AssignRemoveHook));
+                    removes++;
+                }
+                else if (ci.Calls(listAdd))
+                {
+                    ci.opcode = OpCodes.Call;
+                    ci.operand = AccessTools.DeclaredMethod(typeof(OneWithDeath), nameof(AssignAddHook));
+                    adds++;
+                }
+
+                yield return ci;
+            }
+
+            if (removes != 1 || adds != 1)
+                Log.Warning($"MPCompat :: OneWithDeath - expected 1/1 members Remove/Add calls in {original.FullDescription()}, found {removes}/{adds}");
+        }
+
+        private static void PreAssignDraw(Window __instance)
+        {
+            if (MP.IsInMultiplayer)
+                drawingAssignDialog = __instance;
+        }
+
+        private static Exception FinalizeAssignDraw(Exception __exception)
+        {
+            drawingAssignDialog = null;
+            return __exception;
+        }
+
+        private static bool AssignRemoveHook(List<Pawn> members, Pawn pawn)
+        {
+            if (drawingAssignDialog == null || !MP.InInterface)
+                return members.Remove(pawn);
+            return false;
+        }
+
+        private static void AssignAddHook(List<Pawn> members, Pawn pawn)
+        {
+            if (drawingAssignDialog == null || !MP.InInterface)
+            {
+                members.Add(pawn);
+                return;
+            }
+
+            var tracker = assignDialogTrackerField.GetValue(drawingAssignDialog);
+            var groups = ControlGroups(tracker);
+            if (groups == null)
+                return;
+            for (var i = 0; i < groups.Count; i++)
+            {
+                if (groupMembersField.GetValue(groups[i]) == members)
+                {
+                    SyncedAssignToGroup(TrackerPawn(tracker), i, pawn);
+                    return;
+                }
+            }
+        }
+
+        private static void SyncedAssignToGroup(Pawn trackerPawn, int groupIndex, Pawn undead)
+        {
+            var groups = ControlGroups(TrackerOf(trackerPawn));
+            if (groups == null || undead == null || groupIndex < 0 || groupIndex >= groups.Count)
+                return;
+            foreach (var group in groups)
+                ((List<Pawn>)groupMembersField.GetValue(group)).Remove(undead);
+            ((List<Pawn>)groupMembersField.GetValue(groups[groupIndex])).Add(undead);
+        }
+
+        #endregion
+
+        #region Shamblers
+
+        private static Type shamblerDialogType;
+        private static MethodInfo trySkipShambler;
+
+        private static void PatchShamblers()
+        {
+            MP.RegisterSyncMethod(AccessTools.DeclaredMethod(trackerType, "EnrageShamblers"));
+
+            shamblerDialogType = AccessTools.TypeByName("OneWithDeath.Dialog_ShamblerSettings");
+            trySkipShambler = AccessTools.DeclaredMethod(shamblerDialogType, "TrySkipShambler");
+            MpCompat.harmony.Patch(trySkipShambler, prefix: new HarmonyMethod(typeof(OneWithDeath), nameof(PreTrySkipShambler)));
+            MP.RegisterSyncMethod(typeof(OneWithDeath), nameof(SyncedSkipShambler));
+        }
+
+        private static bool PreTrySkipShambler(Pawn shambler)
+        {
+            if (!MP.InInterface)
+                return true;
+            SyncedSkipShambler(shambler);
+            return false;
+        }
+
+        // TrySkipShambler reads no dialog state, so an uninitialized dialog is enough to call it.
+        private static void SyncedSkipShambler(Pawn shambler)
+        {
+            if (shambler is not { Spawned: true, Dead: false })
+                return;
+            trySkipShambler.Invoke(FormatterServices.GetUninitializedObject(shamblerDialogType), [shambler]);
+        }
+
+        #endregion
+
+        #region Lesser undead
+
+        private static readonly string[] LesserUndeadToggleFields = ["hungerMode", "autoSpawnMode", "buff", "guard"];
+        private static readonly string[] LesserUndeadSettingFields =
+        [
+            "autoSpawnTarget",
+            "humanMeat", "humanBones", "humanOnlyCorpses",
+            "entityMeat", "entityBones", "entityOnlyCorpses",
+            "animalMeat", "animalBones", "animalOnlyCorpses",
+        ];
+
+        private static Type lesserUndeadControlsType;
+        private static Type lesserUndeadHediffType;
+        private static Type lesserUndeadSettingsType;
+        private static MethodInfo handleInteraction;
+        private static FieldInfo controlsCompField;
+        private static FieldInfo settingsCompField;
+        private static FieldInfo lesserUndeadOverseerField;
+        private static MethodInfo updateShouldFeed;
+        private static ISyncField[] lesserUndeadSettingSyncFields;
+        private static HashSet<string> gnawerAreaLambdas;
+
+        private static void PatchLesserUndead()
+        {
+            lesserUndeadControlsType = AccessTools.TypeByName("OneWithDeath.Gizmo_LesserUndeadControls");
+            lesserUndeadHediffType = AccessTools.TypeByName("OneWithDeath.Hediff_LesserUndead");
+            lesserUndeadSettingsType = AccessTools.TypeByName("OneWithDeath.Dialog_LesserUndeadSettings");
+            handleInteraction = AccessTools.DeclaredMethod(lesserUndeadControlsType, "HandleInteraction");
+            controlsCompField = AccessTools.Field(lesserUndeadControlsType, "comp");
+            settingsCompField = AccessTools.Field(lesserUndeadSettingsType, "comp");
+            lesserUndeadOverseerField = AccessTools.Field(lesserUndeadHediffType, "overseer");
+            updateShouldFeed = AccessTools.DeclaredMethod(lesserUndeadHediffType, "UpdateShouldFeed");
+
+            var type = typeof(OneWithDeath);
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(lesserUndeadControlsType, nameof(Gizmo.GizmoOnGUI)),
+                transpiler: new HarmonyMethod(type, nameof(RerouteLesserUndeadToggles)));
+            MP.RegisterSyncMethod(type, nameof(SyncedLesserUndeadToggle));
+
+            lesserUndeadSettingSyncFields = LesserUndeadSettingFields.Select(f => MP.RegisterSyncField(spawnerType, f)).ToArray();
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(lesserUndeadSettingsType, nameof(Window.DoWindowContents)),
+                prefix: new HarmonyMethod(type, nameof(PreLesserUndeadSettingsDraw)),
+                finalizer: new HarmonyMethod(type, nameof(FinalizeWatchEnd)));
+
+            // Ordinals: 0 lesser undead "Unrestricted", 1 lesser undead area, 2 gnawer "Unrestricted", 3 gnawer area.
+            var areaPrefix = new HarmonyMethod(type, nameof(PreLesserUndeadAreaOption));
+            foreach (var method in MpMethodUtil.GetLambda(lesserUndeadSettingsType, nameof(Window.DoWindowContents), MethodType.Normal, null, 0, 1, 2, 3))
+                MpCompat.harmony.Patch(method, prefix: areaPrefix);
+            gnawerAreaLambdas = [..MpMethodUtil.GetLambda(lesserUndeadSettingsType, nameof(Window.DoWindowContents), MethodType.Normal, null, 2, 3).Select(LambdaKey)];
+            MP.RegisterSyncMethod(type, nameof(SyncedLesserUndeadArea));
+        }
+
+        private static IEnumerable<CodeInstruction> RerouteLesserUndeadToggles(IEnumerable<CodeInstruction> instr, MethodBase original)
+        {
+            var replaced = 0;
+            foreach (var ci in instr)
+            {
+                if (ci.Calls(handleInteraction))
+                {
+                    yield return new CodeInstruction(OpCodes.Ldc_I4, replaced).MoveLabelsFrom(ci);
+                    ci.opcode = OpCodes.Call;
+                    ci.operand = AccessTools.DeclaredMethod(typeof(OneWithDeath), nameof(LesserUndeadToggleHook));
+                    replaced++;
+                }
+
+                yield return ci;
+            }
+
+            if (replaced != LesserUndeadToggleFields.Length)
+                Log.Warning($"MPCompat :: OneWithDeath - expected {LesserUndeadToggleFields.Length} HandleInteraction calls in {original.FullDescription()}, replaced {replaced}");
+        }
+
+        private static void LesserUndeadToggleHook(Gizmo gizmo, Rect rect, ref bool state, string tooltip, int index)
+        {
+            if (!MP.IsInMultiplayer)
+            {
+                object[] args = [rect, state, tooltip];
+                handleInteraction.Invoke(gizmo, args);
+                state = (bool)args[1];
+                return;
+            }
+
+            if (Mouse.IsOver(rect))
+            {
+                Widgets.DrawHighlight(rect);
+                TooltipHandler.TipRegion(rect, tooltip + "\nStatus: " + (state ? "ON" : "OFF"));
+            }
+
+            if (!Widgets.ButtonInvisible(rect))
+                return;
+            SoundDefOf.Tick_High.PlayOneShotOnCamera();
+            SyncedLesserUndeadToggle((HediffComp)controlsCompField.GetValue(gizmo), index);
+        }
+
+        private static void SyncedLesserUndeadToggle(HediffComp spawner, int index)
+        {
+            if (spawner == null || index < 0 || index >= LesserUndeadToggleFields.Length)
+                return;
+
+            var field = AccessTools.Field(spawnerType, LesserUndeadToggleFields[index]);
+            field.SetValue(spawner, !(bool)field.GetValue(spawner));
+
+            var pawn = spawner.Pawn;
+            if (pawn?.Map == null)
+                return;
+            foreach (var other in pawn.Map.mapPawns.AllPawnsSpawned.ToList())
+            {
+                var hediff = other.health?.hediffSet?.hediffs.FirstOrDefault(h => lesserUndeadHediffType.IsInstanceOfType(h));
+                if (hediff == null || lesserUndeadOverseerField.GetValue(hediff) != pawn)
+                    continue;
+                updateShouldFeed.Invoke(hediff, []);
+                other.jobs?.EndCurrentJob(JobCondition.InterruptForced);
+            }
+        }
+
+        private static void PreLesserUndeadSettingsDraw(Window __instance, ref bool __state)
+        {
+            if (!MP.IsInMultiplayer)
+                return;
+            var comp = settingsCompField.GetValue(__instance);
+            if (comp == null)
+                return;
+            MP.WatchBegin();
+            foreach (var field in lesserUndeadSettingSyncFields)
+                field.Watch(comp);
+            __state = true;
+        }
+
+        private static Exception FinalizeWatchEnd(Exception __exception, bool __state)
+        {
+            if (__state)
+                MP.WatchEnd();
+            return __exception;
+        }
+
+        private static bool PreLesserUndeadAreaOption(object __instance, MethodBase __originalMethod)
+        {
+            if (!MP.InInterface)
+                return true;
+
+            var dialog = __instance as Window ?? AccessTools.Field(__instance.GetType(), "<>4__this").GetValue(__instance) as Window;
+            var areaField = AccessTools.Field(__instance.GetType(), "area");
+            var area = areaField == null ? null : (Area)areaField.GetValue(__instance);
+            SyncedLesserUndeadArea(dialog == null ? null : (HediffComp)settingsCompField.GetValue(dialog), area,
+                gnawerAreaLambdas.Contains(LambdaKey(__originalMethod)));
+            return false;
+        }
+
+        private static string LambdaKey(MethodBase method) => method.DeclaringType?.FullName + "::" + method.Name;
+
+        private static void SyncedLesserUndeadArea(HediffComp spawner, Area area, bool gnawer)
+        {
+            if (spawner == null)
+                return;
+            if (gnawer)
+            {
+                AccessTools.Field(spawnerType, "gnawerArea").SetValue(spawner, area);
+                var gnawerPawn = (Pawn)AccessTools.Field(spawnerType, "activeGnawer").GetValue(spawner);
+                if (gnawerPawn?.playerSettings != null)
+                    gnawerPawn.playerSettings.AreaRestrictionInPawnCurrentMap = area;
+                return;
+            }
+
+            AccessTools.Field(spawnerType, "selectedArea").SetValue(spawner, area);
+            foreach (var pawn in (List<Pawn>)AccessTools.Field(spawnerType, "activeLesserUndead").GetValue(spawner))
+            {
+                if (pawn?.playerSettings != null)
+                    pawn.playerSettings.AreaRestrictionInPawnCurrentMap = area;
+            }
+        }
+
+        #endregion
+
+        #region Energy gizmos and servitor toggles
+
+        private static ISyncField servitorThresholdField;
+        private static ISyncField spawnerThresholdField;
+        private static ISyncField unsafeCastingField;
+        private static FieldInfo servitorGizmoServitorField;
+        private static FieldInfo needGizmoNeedField;
+        private static FieldInfo undeadOverseerHediffDefField;
+
+        private static void PatchEnergyGizmos()
+        {
+            const string servitor = "OneWithDeath.Building_ControlServitor";
+            // Ordinals: 1 auto-transfer toggle, 2 transfer direction, 7 cancel the pending entry; 3 dev fill energy.
+            MpCompat.RegisterLambdaMethod(servitor, nameof(Thing.GetGizmos), 1, 2, 7);
+            MpCompat.RegisterLambdaMethod(servitor, nameof(Thing.GetGizmos), 3).SetDebugOnly();
+
+            MP.RegisterSyncMethod(AccessTools.DeclaredMethod("OneWithDeath.HediffComp_NecroticLink:SetNecromancer"));
+
+            var servitorType = AccessTools.TypeByName(servitor);
+            servitorThresholdField = MP.RegisterSyncField(servitorType, "energyThreshold");
+            spawnerThresholdField = MP.RegisterSyncField(spawnerType, "energyThreshold");
+            unsafeCastingField = MP.RegisterSyncField(necroticEnergyType, "unsafeCastingAllowed");
+
+            var servitorGizmoType = AccessTools.TypeByName("OneWithDeath.Gizmo_ServitorEnergy");
+            var needGizmoType = AccessTools.TypeByName("OneWithDeath.Gizmo_NecroticEnergyNeed");
+            servitorGizmoServitorField = AccessTools.Field(servitorGizmoType, "servitor");
+            needGizmoNeedField = AccessTools.Field(needGizmoType, "need");
+            undeadOverseerHediffDefField = AccessTools.Field("OneWithDeath.MyModDefs:UndeadOverseer");
+
+            var type = typeof(OneWithDeath);
+            var watchEnd = new HarmonyMethod(type, nameof(FinalizeWatchEnd));
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(servitorGizmoType, nameof(Gizmo.GizmoOnGUI)),
+                prefix: new HarmonyMethod(type, nameof(PreServitorEnergyGizmo)), finalizer: watchEnd);
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(needGizmoType, nameof(Gizmo.GizmoOnGUI)),
+                prefix: new HarmonyMethod(type, nameof(PreNecroticEnergyGizmo)), finalizer: watchEnd);
+        }
+
+        private static void PreServitorEnergyGizmo(Gizmo __instance, ref bool __state)
+        {
+            if (!MP.IsInMultiplayer)
+                return;
+            var building = servitorGizmoServitorField.GetValue(__instance);
+            if (building == null)
+                return;
+            MP.WatchBegin();
+            servitorThresholdField.Watch(building);
+            __state = true;
+        }
+
+        private static void PreNecroticEnergyGizmo(Gizmo __instance, ref bool __state)
+        {
+            if (!MP.IsInMultiplayer)
+                return;
+            if (needGizmoNeedField.GetValue(__instance) is not Need need)
+                return;
+            MP.WatchBegin();
+            unsafeCastingField.Watch(need);
+            var hediff = need.pawn?.health?.hediffSet?.GetFirstHediffOfDef((HediffDef)undeadOverseerHediffDefField.GetValue(null)) as HediffWithComps;
+            var spawner = hediff?.comps?.FirstOrDefault(c => spawnerType.IsInstanceOfType(c));
+            if (spawner != null)
+                spawnerThresholdField.Watch(spawner);
+            __state = true;
+        }
+
+        #endregion
+
+        #region Forges
+
+        private static Type forgeCompType;
+        private static FieldInfo forgeExperienceField;
+        private static FieldInfo forgeLevelField;
+        private static FieldInfo forgePointsField;
+        private static FieldInfo forgePointWasterField;
+        private static FieldInfo forgeUpgradesField;
+        private static FieldInfo forgeModsField;
+        private static MethodInfo pushUpdatesToAllMinions;
+
+        private static object forgeScopeComp;
+        private static ForgeState forgeSnapshot;
+        private static bool forgePushRequested;
+
+        private sealed class ForgeState
+        {
+            public long experience;
+            public int level;
+            public int points;
+            public int pointWaster;
+            public List<string> upgradeKeys;
+            public List<int> upgradeValues;
+            public List<string> mods;
+
+            public bool SameAs(ForgeState other) =>
+                experience == other.experience && level == other.level && points == other.points &&
+                pointWaster == other.pointWaster && upgradeKeys.SequenceEqual(other.upgradeKeys) &&
+                upgradeValues.SequenceEqual(other.upgradeValues) && mods.SequenceEqual(other.mods);
+        }
+
+        private static void PatchForges()
+        {
+            forgeCompType = AccessTools.TypeByName("OneWithDeath.HediffComp_UndeadForge");
+            forgeExperienceField = AccessTools.Field(forgeCompType, "experience");
+            forgeLevelField = AccessTools.Field(forgeCompType, "level");
+            forgePointsField = AccessTools.Field(forgeCompType, "points");
+            forgePointWasterField = AccessTools.Field(forgeCompType, "pointWasterLevel");
+            forgeUpgradesField = AccessTools.Field(forgeCompType, "upgrades");
+            forgeModsField = AccessTools.Field(forgeCompType, "activeOverseerMods");
+            pushUpdatesToAllMinions = AccessTools.DeclaredMethod(forgeCompType, "PushUpdatesToAllMinions");
+
+            var type = typeof(OneWithDeath);
+            var finalizer = new HarmonyMethod(type, nameof(FinalizeForgeScope));
+            var necroForge = AccessTools.TypeByName("OneWithDeath.NecromancerForge");
+            var overseerForge = AccessTools.TypeByName("OneWithDeath.OverseerForge");
+            foreach (var forge in new[] { necroForge, overseerForge })
+            {
+                MpCompat.harmony.Patch(AccessTools.DeclaredMethod(forge, "Draw"),
+                    prefix: new HarmonyMethod(type, nameof(PreForgeDraw)), finalizer: finalizer);
+            }
+
+            // The reset confirmations run later from a Dialog_MessageBox: NecromancerForge.TryResetPoints
+            // lambda 0 and OverseerForge.Draw lambda 0.
+            var lambdaPrefix = new HarmonyMethod(type, nameof(PreForgeLambda));
+            MpCompat.harmony.Patch(MpMethodUtil.GetLambda(necroForge, "TryResetPoints", MethodType.Normal, null, 0),
+                prefix: lambdaPrefix, finalizer: finalizer);
+            MpCompat.harmony.Patch(MpMethodUtil.GetLambda(overseerForge, "Draw", MethodType.Normal, null, 0),
+                prefix: lambdaPrefix, finalizer: finalizer);
+
+            MpCompat.harmony.Patch(pushUpdatesToAllMinions, prefix: new HarmonyMethod(type, nameof(PrePushUpdatesToAllMinions)));
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(forgeCompType, "PullUpdatesFromNecromancer"),
+                prefix: new HarmonyMethod(type, nameof(PrePullUpdatesFromNecromancer)));
+            MP.RegisterSyncMethod(type, nameof(SyncedForgeState));
+        }
+
+        private static ForgeState CaptureForge(object comp)
+        {
+            var upgrades = (Dictionary<string, int>)forgeUpgradesField.GetValue(comp) ?? [];
+            return new ForgeState
+            {
+                experience = (long)forgeExperienceField.GetValue(comp),
+                level = (int)forgeLevelField.GetValue(comp),
+                points = (int)forgePointsField.GetValue(comp),
+                pointWaster = (int)forgePointWasterField.GetValue(comp),
+                upgradeKeys = upgrades.Keys.ToList(),
+                upgradeValues = upgrades.Values.ToList(),
+                mods = ((HashSet<string>)forgeModsField.GetValue(comp) ?? []).ToList(),
+            };
+        }
+
+        private static void ApplyForge(object comp, ForgeState state)
+        {
+            forgeExperienceField.SetValue(comp, state.experience);
+            forgeLevelField.SetValue(comp, state.level);
+            forgePointsField.SetValue(comp, state.points);
+            forgePointWasterField.SetValue(comp, state.pointWaster);
+
+            var upgrades = (Dictionary<string, int>)forgeUpgradesField.GetValue(comp);
+            if (upgrades == null)
+                forgeUpgradesField.SetValue(comp, upgrades = new Dictionary<string, int>());
+            upgrades.Clear();
+            for (var i = 0; i < state.upgradeKeys.Count && i < state.upgradeValues.Count; i++)
+                upgrades[state.upgradeKeys[i]] = state.upgradeValues[i];
+
+            var mods = (HashSet<string>)forgeModsField.GetValue(comp);
+            if (mods == null)
+                forgeModsField.SetValue(comp, mods = new HashSet<string>());
+            mods.Clear();
+            foreach (var mod in state.mods)
+                mods.Add(mod);
+        }
+
+        private static bool BeginForgeScope(object comp)
+        {
+            if (comp == null || forgeScopeComp != null || !MP.IsInMultiplayer || !MP.InInterface)
+                return false;
+            forgeScopeComp = comp;
+            forgeSnapshot = CaptureForge(comp);
+            forgePushRequested = false;
+            return true;
+        }
+
+        private static void PreForgeDraw(HediffComp hediff, ref bool __state) => __state = BeginForgeScope(hediff);
+
+        private static void PreForgeLambda(object __instance, ref bool __state)
+            => __state = BeginForgeScope(AccessTools.Field(__instance.GetType(), "hediff")?.GetValue(__instance));
+
+        private static Exception FinalizeForgeScope(Exception __exception, bool __state)
+        {
+            if (!__state)
+                return __exception;
+
+            var comp = forgeScopeComp;
+            var before = forgeSnapshot;
+            var push = forgePushRequested;
+            forgeScopeComp = null;
+            forgeSnapshot = null;
+            forgePushRequested = false;
+
+            var after = CaptureForge(comp);
+            if (after.SameAs(before) && !push)
+                return __exception;
+
+            ApplyForge(comp, before);
+            if (__exception == null)
+            {
+                SyncedForgeState((HediffComp)comp, after.experience - before.experience, after.level, after.points,
+                    after.pointWaster, after.upgradeKeys, after.upgradeValues, after.mods, push);
+            }
+
+            return __exception;
+        }
+
+        private static bool PrePushUpdatesToAllMinions(object __instance)
+        {
+            if (forgeScopeComp == null || __instance != forgeScopeComp)
+                return true;
+            forgePushRequested = true;
+            return false;
+        }
+
+        private static bool PrePullUpdatesFromNecromancer() => forgeScopeComp == null;
+
+        private static void SyncedForgeState(HediffComp comp, long experienceDelta, int level, int points, int pointWaster,
+            List<string> upgradeKeys, List<int> upgradeValues, List<string> mods, bool push)
+        {
+            if (comp == null || !forgeCompType.IsInstanceOfType(comp))
+                return;
+            ApplyForge(comp, new ForgeState
+            {
+                experience = Math.Max(0L, (long)forgeExperienceField.GetValue(comp) + experienceDelta),
+                level = level,
+                points = points,
+                pointWaster = pointWaster,
+                upgradeKeys = upgradeKeys ?? [],
+                upgradeValues = upgradeValues ?? [],
+                mods = mods ?? [],
+            });
+            if (push)
+                pushUpdatesToAllMinions.Invoke(comp, []);
+        }
+
+        #endregion
+
+        #region Soul orb, corpse teleport, weather, stabilizer, dev pocket map
+
+        private static Type soulOrbDialogType;
+        private static Type storedSoulCompType;
+        private static Type deceasedDialogType;
+        private static Type dimensionStatusType;
+        private static MethodInfo performTransfer;
+        private static MethodInfo teleportCorpse;
+        private static ISyncField dimensionLevelField;
+
+        private static void PatchSmallDialogs()
+        {
+            var type = typeof(OneWithDeath);
+
+            soulOrbDialogType = AccessTools.TypeByName("OneWithDeath.Dialog_SoulOrbUpgrade");
+            storedSoulCompType = AccessTools.TypeByName("OneWithDeath.CompStoredSoul");
+            performTransfer = AccessTools.DeclaredMethod(soulOrbDialogType, "PerformTransfer");
+            MpCompat.harmony.Patch(performTransfer, prefix: new HarmonyMethod(type, nameof(PrePerformTransfer)));
+            MP.RegisterSyncMethod(type, nameof(SyncedPerformTransfer));
+
+            deceasedDialogType = AccessTools.TypeByName("OneWithDeath.Dialog_DeceasedUndead");
+            teleportCorpse = AccessTools.DeclaredMethod(deceasedDialogType, "TeleportCorpse");
+            MpCompat.harmony.Patch(teleportCorpse, prefix: new HarmonyMethod(type, nameof(PreTeleportCorpse)));
+            MP.RegisterSyncMethod(type, nameof(SyncedTeleportCorpse));
+
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod("OneWithDeath.Dialog_DimensionEffects:ExecuteChangeWeather"),
+                prefix: new HarmonyMethod(type, nameof(PreChangeWeather)));
+            MP.RegisterSyncMethod(type, nameof(SyncedChangeWeather));
+
+            // Ordinal 1: the stabilizer limit upgrade confirmation (0 and 2 are predicates).
+            dimensionStatusType = AccessTools.TypeByName("OneWithDeath.Dialog_DimensionStatus");
+            MpCompat.harmony.Patch(MpMethodUtil.GetLambda(dimensionStatusType, nameof(Window.DoWindowContents), MethodType.Normal, null, 1),
+                prefix: new HarmonyMethod(type, nameof(PreStabilizerUpgrade)));
+            MP.RegisterSyncMethod(type, nameof(SyncedStabilizerUpgrade));
+            dimensionLevelField = MP.RegisterSyncField(trackerType, "dimensionLevel");
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(dimensionStatusType, nameof(Window.DoWindowContents)),
+                prefix: new HarmonyMethod(type, nameof(PreDimensionStatusDraw)),
+                finalizer: new HarmonyMethod(type, nameof(FinalizeWatchEnd)));
+
+            MP.RegisterSyncMethod(AccessTools.DeclaredMethod("OneWithDeath.Dialog_SetRitualCounter:ExecuteDestruction")).SetDebugOnly();
+        }
+
+        private static bool PrePerformTransfer(Window __instance, int upgradeChoice)
+        {
+            if (!MP.InInterface)
+                return true;
+            SyncedPerformTransfer((Pawn)AccessTools.Field(soulOrbDialogType, "consumer").GetValue(__instance),
+                (Thing)AccessTools.Field(soulOrbDialogType, "orb").GetValue(__instance), upgradeChoice);
+            return false;
+        }
+
+        private static void SyncedPerformTransfer(Pawn consumer, Thing orb, int upgradeChoice)
+        {
+            if (consumer == null || orb is not ThingWithComps { Destroyed: false } orbThing)
+                return;
+            var orbData = orbThing.AllComps.FirstOrDefault(c => storedSoulCompType.IsInstanceOfType(c));
+            if (orbData == null)
+                return;
+            var carrier = FormatterServices.GetUninitializedObject(soulOrbDialogType);
+            AccessTools.Field(soulOrbDialogType, "consumer").SetValue(carrier, consumer);
+            AccessTools.Field(soulOrbDialogType, "orb").SetValue(carrier, orb);
+            AccessTools.Field(soulOrbDialogType, "orbData").SetValue(carrier, orbData);
+            performTransfer.Invoke(carrier, [upgradeChoice]);
+        }
+
+        private static bool PreTeleportCorpse(Window __instance, Corpse corpse)
+        {
+            if (!MP.InInterface)
+                return true;
+            SyncedTeleportCorpse(TrackerPawn(AccessTools.Field(deceasedDialogType, "tracker").GetValue(__instance)), corpse);
+            return false;
+        }
+
+        private static void SyncedTeleportCorpse(Pawn necromancer, Corpse corpse)
+        {
+            var tracker = TrackerOf(necromancer);
+            if (tracker == null || corpse is not { Spawned: true })
+                return;
+            var carrier = FormatterServices.GetUninitializedObject(deceasedDialogType);
+            AccessTools.Field(deceasedDialogType, "tracker").SetValue(carrier, tracker);
+            teleportCorpse.Invoke(carrier, [corpse]);
+        }
+
+        private static bool PreChangeWeather(Window __instance, WeatherDef weather)
+        {
+            if (!MP.InInterface)
+                return true;
+            SyncedChangeWeather((Map)AccessTools.Field(__instance.GetType(), "dimMap").GetValue(__instance), weather);
+            __instance.Close();
+            return false;
+        }
+
+        private static void SyncedChangeWeather(Map map, WeatherDef weather)
+        {
+            if (map != null && weather != null)
+                map.weatherManager.TransitionTo(weather);
+        }
+
+        private static bool PreStabilizerUpgrade(Window __instance)
+        {
+            if (!MP.InInterface)
+                return true;
+            SyncedStabilizerUpgrade((Map)AccessTools.Field(dimensionStatusType, "dimMap").GetValue(__instance));
+            return false;
+        }
+
+        private static void SyncedStabilizerUpgrade(Map map)
+        {
+            var comp = map == null ? null : getOrCreateDimensionComp(null, map);
+            if (comp == null)
+                return;
+            var field = AccessTools.Field(comp.GetType(), "unlockedStabilizerLimit");
+            field.SetValue(comp, (int)field.GetValue(comp) + 1);
+        }
+
+        private static void PreDimensionStatusDraw(Window __instance, ref bool __state)
+        {
+            if (!MP.IsInMultiplayer)
+                return;
+            var tracker = AccessTools.Field(dimensionStatusType, "necroTracker").GetValue(__instance);
+            if (tracker == null)
+                return;
+            MP.WatchBegin();
+            dimensionLevelField.Watch(tracker);
+            __state = true;
+        }
+
+        #endregion
+
+        #region Book of the Dead ability bar
+
+        private static FieldInfo bookPawnField;
+        private static FieldInfo trackerAbilitiesInBarField;
+        private static Pawn drawingBookPawn;
+
+        private static void PatchBookOfTheDead()
+        {
+            var bookType = AccessTools.TypeByName("OneWithDeath.Dialog_BookOfTheDead");
+            bookPawnField = AccessTools.Field(bookType, "pawn");
+            trackerAbilitiesInBarField = AccessTools.Field(trackerType, "abilitiesInBar");
+
+            var type = typeof(OneWithDeath);
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(bookType, nameof(Window.DoWindowContents)),
+                prefix: new HarmonyMethod(type, nameof(PreBookDraw)),
+                finalizer: new HarmonyMethod(type, nameof(FinalizeBookDraw)),
+                transpiler: new HarmonyMethod(type, nameof(RerouteAbilityBar)));
+            MP.RegisterSyncMethod(type, nameof(SyncedSetAbilityInBar));
+        }
+
+        private static IEnumerable<CodeInstruction> RerouteAbilityBar(IEnumerable<CodeInstruction> instr, MethodBase original)
+        {
+            var listAdd = AccessTools.DeclaredMethod(typeof(List<string>), nameof(List<string>.Add));
+            var listRemove = AccessTools.DeclaredMethod(typeof(List<string>), nameof(List<string>.Remove));
+            int adds = 0, removes = 0;
+
+            foreach (var ci in instr)
+            {
+                if (ci.Calls(listAdd))
+                {
+                    ci.opcode = OpCodes.Call;
+                    ci.operand = AccessTools.DeclaredMethod(typeof(OneWithDeath), nameof(AbilityBarAddHook));
+                    adds++;
+                }
+                else if (ci.Calls(listRemove))
+                {
+                    ci.opcode = OpCodes.Call;
+                    ci.operand = AccessTools.DeclaredMethod(typeof(OneWithDeath), nameof(AbilityBarRemoveHook));
+                    removes++;
+                }
+
+                yield return ci;
+            }
+
+            if (adds != 1 || removes != 1)
+                Log.Warning($"MPCompat :: OneWithDeath - expected 1/1 abilitiesInBar Add/Remove calls in {original.FullDescription()}, found {adds}/{removes}");
+        }
+
+        private static void PreBookDraw(Window __instance)
+        {
+            if (MP.IsInMultiplayer)
+                drawingBookPawn = (Pawn)bookPawnField.GetValue(__instance);
+        }
+
+        private static Exception FinalizeBookDraw(Exception __exception)
+        {
+            drawingBookPawn = null;
+            return __exception;
+        }
+
+        private static void AbilityBarAddHook(List<string> list, string defName)
+        {
+            if (drawingBookPawn == null || !MP.InInterface)
+                list.Add(defName);
+            else
+                SyncedSetAbilityInBar(drawingBookPawn, defName, true);
+        }
+
+        private static bool AbilityBarRemoveHook(List<string> list, string defName)
+        {
+            if (drawingBookPawn == null || !MP.InInterface)
+                return list.Remove(defName);
+            SyncedSetAbilityInBar(drawingBookPawn, defName, false);
+            return false;
+        }
+
+        private static void SyncedSetAbilityInBar(Pawn pawn, string defName, bool inBar)
+        {
+            var tracker = TrackerOf(pawn);
+            if (tracker == null || defName == null)
+                return;
+            var bar = (List<string>)trackerAbilitiesInBarField.GetValue(tracker);
+            if (bar == null)
+                trackerAbilitiesInBarField.SetValue(tracker, bar = []);
+            if (!inBar)
+                bar.Remove(defName);
+            else if (!bar.Contains(defName))
+                bar.Add(defName);
+        }
+
+        #endregion
+
+        #region Enduvia saved-soul choice
+
+        private static Type ritualGlobalDataType;
+        private static Type soulDataType;
+        private static MethodInfo serializeSoul;
+        private static MethodInfo deserializeSoul;
+
+        private static void PatchEnduviaSoul()
+        {
+            ritualGlobalDataType = AccessTools.TypeByName("OneWithDeath.RitualGlobalData");
+            soulDataType = AccessTools.TypeByName("OneWithDeath.SoulData");
+            var serializer = AccessTools.TypeByName("OneWithDeath.NecromancerSerializer");
+            serializeSoul = AccessTools.DeclaredMethod(serializer, "SerializeToString", [soulDataType]);
+            deserializeSoul = AccessTools.DeclaredMethod(serializer, "DeserializeFromString", [typeof(string), typeof(Pawn)]);
+
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod("OneWithDeath.Comp_RitualTarget_Enduvia:StartRitual"),
+                prefix: new HarmonyMethod(typeof(OneWithDeath), nameof(PreEnduviaStartRitual)));
+            MP.RegisterSyncMethod(typeof(OneWithDeath), nameof(SyncedEnduviaSoul));
+        }
+
+        private static object RitualStatic(string name) => AccessTools.Field(ritualGlobalDataType, name).GetValue(null);
+
+        private static void SetRitualStatic(string name, object value) => AccessTools.Field(ritualGlobalDataType, name).SetValue(null, value);
+
+        private static void PreEnduviaStartRitual(PsychicRitualDef ritualDef)
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface)
+                return;
+
+            var soul = RitualStatic("SoulWithActiveTraitsOnly");
+            string soulString = null;
+            try
+            {
+                if (soul != null)
+                    soulString = (string)serializeSoul.Invoke(null, [soul]);
+            }
+            catch (Exception e)
+            {
+                Log.Error($"MPCompat :: OneWithDeath - could not serialize the Enduvia soul choice: {e}");
+            }
+
+            var context = ritualDef?.FindCandidatePool()?.AllCandidatePawns?.FirstOrDefault(p => p != null && p.RaceProps.Humanlike)
+                          ?? PawnsFinder.AllMaps_FreeColonists.FirstOrDefault(p => p.RaceProps.Humanlike);
+            SyncedEnduviaSoul((bool)RitualStatic("NoSoulRitual"), (string)RitualStatic("SelectedSoulID"), soulString,
+                (List<string>)RitualStatic("TraitDefNamesToDiscard") ?? [], context);
+        }
+
+        private static void SyncedEnduviaSoul(bool noSoul, string soulId, string soulString, List<string> traitsToDiscard, Pawn context)
+        {
+            object soul = null;
+            if (!string.IsNullOrEmpty(soulString) && context != null)
+            {
+                try
+                {
+                    soul = deserializeSoul.Invoke(null, [soulString, context]);
+                }
+                catch (Exception e)
+                {
+                    Log.Error($"MPCompat :: OneWithDeath - could not read the synced Enduvia soul choice: {e}");
+                }
+            }
+
+            SetRitualStatic("NoSoulRitual", noSoul);
+            SetRitualStatic("SelectedSoulID", soulId);
+            SetRitualStatic("SoulWithActiveTraitsOnly", soul);
+            SetRitualStatic("TraitDefNamesToDiscard", traitsToDiscard is { Count: > 0 } ? traitsToDiscard : null);
+        }
+
+        #endregion
+
     }
 }
