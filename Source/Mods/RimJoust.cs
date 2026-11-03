@@ -1,3 +1,4 @@
+using System;
 using HarmonyLib;
 using Multiplayer.API;
 using Verse;
@@ -34,13 +35,23 @@ namespace Multiplayer.Compat
     // Find.AnyPlayerHomeMap are null (fighter despawned with no player home map anywhere) -
     // narrow enough to be worth documenting rather than blocking this patch on it.
     //
-    // Player input: none of RimJoust's gizmos, float menus or bracket-window buttons were synced.
-    // Synced here as the methods they call - TournamentManager's role/guest toggles, tournament
-    // start/cancel and TryPlaceBet; TryStart/Cancel on its MeleeBrawl, ArcheryContest and
-    // GrandTournament (sync workers resolve them through TournamentManager.Instance); the melee
-    // arena's radius buttons (lambda ordinals 0 = +1, 1 = -1) and AutoFit; the joust spot's
-    // show-marker toggle (ordinal 1, 0 is its isActive getter). The quintain's "Train" option
-    // only orders a job, which MP syncs itself.
+    // Player input: none of RimJoust's gizmos, float menus or window buttons are synced by the mod.
+    // Synced here as the methods they call. Since 1.8.4 every event (tournament, grand, melee,
+    // archery) starts from Dialog_SelectKnights: its TryStart writes the squire/jouster/guest
+    // flags (SetSquire/SetJouster/SetGuestEnrolled(Pawn, bool)) and then calls
+    // TryStartTournamentWith/TryStartGrandWith(Map, List<Pawn>, List<Pawn>, Dictionary<Pawn, Pawn>,
+    // HashSet<Pawn>) or MeleeBrawl/ArcheryContest.TryStart - all synced; the mount picks inside
+    // the dialog are dialog-local until then. A synced call returns false on the sending side,
+    // so a postfix closes the dialog in MP (otherwise it stays open after a successful start).
+    // Board gizmos: ToggleGuestArrivals, CancelTournament, Melee/Archery.Cancel(),
+    // Grand.Cancel(TournamentManager). Bracket window: TryPlaceBet. Melee arena radius buttons
+    // (lambda ordinals 0 = +1, 1 = -1) and AutoFit; joust spot show-marker toggle (ordinal 1, 0
+    // is its isActive getter). The quintain's "Train" option only orders a job, which MP syncs.
+    // The guide window only selects/jumps/opens the dialog (UI-local).
+    // 1.8.4 removed the pawn role gizmos (ToggleSquire/ToggleJouster/ToggleGuestEnrollment/
+    // ToggleRoleGizmos) and TryStartTournamentFromMap/TryStartGrandFromMap; a missing member now
+    // logs a warning and the rest still registers (before, the first missing name threw and
+    // left every RimJoust action unsynced).
     [MpCompatFor("forti.rimjoust")]
     public class RimJoust
     {
@@ -58,6 +69,12 @@ namespace Multiplayer.Compat
         private static void Init()
         {
             var manager = AccessTools.TypeByName("RimJoust.Tournament.TournamentManager");
+            if (manager == null)
+            {
+                Log.Warning("MPCompat :: RimJoust - could not find type RimJoust.Tournament.TournamentManager, skipping");
+                return;
+            }
+
             managerInstance = MethodInvoker.GetHandler(AccessTools.PropertyGetter(manager, "Instance"));
             meleeGetter = MethodInvoker.GetHandler(AccessTools.PropertyGetter(manager, "Melee"));
             archeryGetter = MethodInvoker.GetHandler(AccessTools.PropertyGetter(manager, "Archery"));
@@ -65,34 +82,87 @@ namespace Multiplayer.Compat
 
             foreach (var method in new[]
                      {
-                         "ToggleSquire", "ToggleJouster", "ToggleGuestEnrollment", "ToggleRoleGizmos",
-                         "ToggleGuestArrivals", "CancelTournament", "TryStartTournamentFromMap",
-                         "TryStartGrandFromMap", "TryPlaceBet",
+                         "SetSquire", "SetJouster", "SetGuestEnrolled", "ToggleGuestArrivals", "CancelTournament",
+                         "TryStartTournamentWith", "TryStartGrandWith", "TryPlaceBet",
                      })
-                MP.RegisterSyncMethod(manager, method);
+                TryRegister(manager, method);
 
             var melee = AccessTools.TypeByName("RimJoust.Tournament.MeleeBrawl");
-            MP.RegisterSyncWorker<object>(SyncMelee, melee);
-            MP.RegisterSyncMethod(melee, "TryStart");
-            MP.RegisterSyncMethod(melee, "Cancel");
+            if (melee != null)
+            {
+                MP.RegisterSyncWorker<object>(SyncMelee, melee);
+                TryRegister(melee, "TryStart");
+                TryRegister(melee, "Cancel");
+            }
+            else Log.Warning("MPCompat :: RimJoust - could not find type RimJoust.Tournament.MeleeBrawl");
 
             var archery = AccessTools.TypeByName("RimJoust.Tournament.ArcheryContest");
-            MP.RegisterSyncWorker<object>(SyncArchery, archery);
-            MP.RegisterSyncMethod(archery, "TryStart");
-            MP.RegisterSyncMethod(archery, "Cancel");
+            if (archery != null)
+            {
+                MP.RegisterSyncWorker<object>(SyncArchery, archery);
+                TryRegister(archery, "TryStart");
+                TryRegister(archery, "Cancel");
+            }
+            else Log.Warning("MPCompat :: RimJoust - could not find type RimJoust.Tournament.ArcheryContest");
 
             var grand = AccessTools.TypeByName("RimJoust.Tournament.GrandTournament");
-            MP.RegisterSyncWorker<object>(SyncGrand, grand);
-            MP.RegisterSyncMethod(grand, "Cancel");
+            if (grand != null)
+            {
+                MP.RegisterSyncWorker<object>(SyncGrand, grand);
+                TryRegister(grand, "Cancel");
+            }
+            else Log.Warning("MPCompat :: RimJoust - could not find type RimJoust.Tournament.GrandTournament");
 
             var arena = AccessTools.TypeByName("RimJoust.Buildings.CompMeleeArena");
-            MpCompat.RegisterLambdaMethod(arena, "CompGetGizmosExtra", 0, 1);
-            MP.RegisterSyncMethod(arena, "AutoFit");
+            TryRegisterLambdas(arena, "CompGetGizmosExtra", 0, 1);
+            TryRegister(arena, "AutoFit");
 
             var spot = AccessTools.TypeByName("RimJoust.Buildings.Building_JoustSpot");
-            MpCompat.RegisterLambdaMethod(spot, "GetGizmos", 1);
+            TryRegisterLambdas(spot, "GetGizmos", 1);
+
+            var dialogStart = AccessTools.Method("RimJoust.UI.Dialog_SelectKnights:TryStart");
+            if (dialogStart != null)
+                MpCompat.harmony.Patch(dialogStart, postfix: new HarmonyMethod(typeof(RimJoust), nameof(CloseDialogInMp)));
+            else
+                Log.Warning("MPCompat :: RimJoust - could not find Dialog_SelectKnights:TryStart, the knight dialog stays open after a start in MP");
         }
 
+        private static void TryRegister(Type type, string method)
+        {
+            var target = type == null ? null : AccessTools.Method(type, method);
+            if (target == null)
+            {
+                Log.Warning($"MPCompat :: RimJoust - could not find {type?.Name ?? "<missing type>"}:{method}, it stays unsynced");
+                return;
+            }
+
+            MP.RegisterSyncMethod(target);
+        }
+
+        private static void TryRegisterLambdas(Type type, string parentMethod, params int[] ordinals)
+        {
+            if (type == null)
+            {
+                Log.Warning($"MPCompat :: RimJoust - could not find the type for {parentMethod} lambdas, they stay unsynced");
+                return;
+            }
+
+            try
+            {
+                MpCompat.RegisterLambdaMethod(type, parentMethod, ordinals);
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"MPCompat :: RimJoust - could not find {type.Name}:{parentMethod} lambdas ({e.Message}), they stay unsynced");
+            }
+        }
+
+        // The synced start returns false on the sending side, so the dialog's own close never runs.
+        private static void CloseDialogInMp(Window __instance)
+        {
+            if (MP.IsInMultiplayer)
+                __instance.Close();
+        }
         private static void SyncMelee(SyncWorker sync, ref object melee)
         {
             if (!sync.isWriting)
