@@ -136,6 +136,7 @@ Vanilla Genetics Expanded | [![url][steam]](https://steamcommunity.com/sharedfil
 Vanilla Hair Expanded | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1888705256) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaHairExpanded)
 Vanilla Ideology Expanded - Dryads | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2720631512) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaIdeologyExpanded-Dryads)
 Vanilla Ideology Expanded - Memes and Structures | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2636329500) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaIdeologyExpanded-Memes)
+Vanilla Ideologies Expanded - Splits and Schisms | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2573138902) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaIdeologiesExpanded-SplitsandSchisms)
 Vanilla Outposts Expanded | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2688941031) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaOutpostsExpanded)
 Vanilla Plants Expanded - Auto Plow Patch | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2497914485) 
 Vanilla Plants Expanded - More Plants | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2748889667) [![url][repo]](https://github.com/Vanilla-Expanded/VanillaPlantsExpanded-MorePlants)
