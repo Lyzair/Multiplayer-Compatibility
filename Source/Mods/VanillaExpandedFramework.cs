@@ -52,6 +52,7 @@ namespace Multiplayer.Compat
                 (PatchMapObjectGeneration, "Thing spawning on map generation (ObjectSpawnsDef)", false),
                 (PatchQuestChainsDevMode, "Quest chain dev mode window", false),
                 (PatchMovingBases, "Moving bases", true),
+                (PatchBuildingGizmos, "Building gizmos (lootables, studiables, dual fuel)", true),
             ];
 
             foreach (var (patchMethod, componentName, latePatch) in patches)
@@ -124,8 +125,15 @@ namespace Multiplayer.Compat
         private static void PatchDebug() 
             => MpCompat.RegisterLambdaMethod("VEF.Pawns.CompPawnDependsOn", "CompGetGizmosExtra", 0).SetDebugOnly();
 
-        private static void PatchVanillaApparelExpanded() 
-            => MpCompat.RegisterLambdaMethod("VEF.Apparels.CompSwitchApparel", "CompGetWornGizmosExtra", 0);
+        private static void PatchVanillaApparelExpanded()
+        {
+            MpCompat.RegisterLambdaMethod("VEF.Apparels.CompSwitchApparel", "CompGetWornGizmosExtra", 0);
+
+            // Dev gizmos: "DEV: Break" is the Break method itself, "DEV: Clear reset" a lambda
+            var type = AccessTools.TypeByName("VEF.Apparels.CompShieldBubble");
+            MP.RegisterSyncMethod(type, "Break").SetDebugOnly();
+            MpCompat.RegisterLambdaMethod(type, "CompGetWornGizmosExtra", 0).SetDebugOnly();
+        }
 
         private static void PatchAnimalBehaviour()
         {
@@ -151,6 +159,11 @@ namespace Multiplayer.Compat
 
             type = AccessTools.TypeByName("VEF.AnimalBehaviours.Pawn_GetGizmos_Patch");
             MpCompat.RegisterLambdaDelegate(type, "Postfix", 1);
+
+            // Odyssey trained-ability toggles: disable (0) and enable (1) digging/corpse decay
+            MpCompat.RegisterLambdaMethod("VEF.AnimalBehaviours.CompDigWhenHungry", "CompGetGizmosExtra", 0, 1);
+            MpCompat.RegisterLambdaMethod("VEF.AnimalBehaviours.CompDigPeriodically", "CompGetGizmosExtra", 0, 1);
+            MpCompat.RegisterLambdaMethod("VEF.AnimalBehaviours.CompCorpseDecayer", "CompGetGizmosExtra", 0, 1);
         }
 
         private static void PatchKCSG()
@@ -716,6 +729,8 @@ namespace Multiplayer.Compat
             type = AccessTools.TypeByName("VEF.Apparels.CompShieldField");
             MpCompat.RegisterLambdaMethod(type, nameof(ThingComp.CompGetWornGizmosExtra), 0);
             MpCompat.RegisterLambdaMethod(type, "GetGizmos", 0, 2);
+            // Dev gizmos: 0 energy (3), 1 energy (4), max energy (5)
+            MpCompat.RegisterLambdaMethod(type, "GetGizmos", 3, 4, 5).SetDebugOnly();
 
             // Time snapshot fix for gizmo itself
             type = AccessTools.TypeByName("VEF.Abilities.Command_Ability");
@@ -2264,6 +2279,57 @@ namespace Multiplayer.Compat
                 Log.Message("MPCompat :: VEF.Planet.MovingBase:AttackCommand is not null, temporary patch is no longer needed - if the graphic issue fix is included in MP itself");
             else
                 attackGraphicField.SetValue(null, ContentFinder<Texture2D>.Get("UI/Commands/AttackSettlement", true));
+        }
+
+        #endregion
+
+        #region Building gizmos
+
+        private static ISyncField dualFuelAllowAutoRefuelSecondaryField;
+        private static ISyncField dualFuelSecondaryTargetLevelField;
+        private static AccessTools.FieldRef<object, ThingComp> secondaryFuelGizmoRefuelableField;
+
+        private static void PatchBuildingGizmos()
+        {
+            // Loot/cancel looting (0, 1) and study (0) add to or remove from MapComponent_InteractableBuildingsInMap
+            MpCompat.RegisterLambdaMethod("VEF.Buildings.LootableBuilding_Custom", "GetGizmos", 0, 1);
+            MpCompat.RegisterLambdaMethod("VEF.Buildings.StudiableBuilding", "GetGizmos", 0);
+
+            // Multi-selection toggle for secondary fuel auto-refuel
+            var type = AccessTools.TypeByName("VEF.Buildings.CompRefuelable_DualFuel");
+            MpCompat.RegisterLambdaMethod(type, "CompGetGizmosExtra", 1);
+
+            // Single-selection slider gizmo: header checkbox toggles allowAutoRefuelSecondary,
+            // dragging the bar sets configuredSecondaryTargetFuelLevel
+            dualFuelAllowAutoRefuelSecondaryField = MP.RegisterSyncField(type, "allowAutoRefuelSecondary");
+            dualFuelSecondaryTargetLevelField = MP.RegisterSyncField(type, "configuredSecondaryTargetFuelLevel").SetBufferChanges();
+
+            type = AccessTools.TypeByName("VEF.Buildings.Gizmo_SetSecondaryFuelLevel");
+            secondaryFuelGizmoRefuelableField = AccessTools.FieldRefAccess<ThingComp>(type, "refuelable");
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(type, nameof(Gizmo.GizmoOnGUI)),
+                prefix: new HarmonyMethod(typeof(VanillaExpandedFramework), nameof(PreSecondaryFuelGizmoOnGUI)),
+                finalizer: new HarmonyMethod(typeof(VanillaExpandedFramework), nameof(PostSecondaryFuelGizmoOnGUI)));
+        }
+
+        private static void PreSecondaryFuelGizmoOnGUI(Gizmo __instance, ref bool __state)
+        {
+            if (!MP.IsInMultiplayer)
+                return;
+
+            var refuelable = secondaryFuelGizmoRefuelableField(__instance);
+            if (refuelable == null)
+                return;
+
+            __state = true;
+            MP.WatchBegin();
+            dualFuelAllowAutoRefuelSecondaryField.Watch(refuelable);
+            dualFuelSecondaryTargetLevelField.Watch(refuelable);
+        }
+
+        private static void PostSecondaryFuelGizmoOnGUI(bool __state)
+        {
+            if (__state)
+                MP.WatchEnd();
         }
 
         #endregion
