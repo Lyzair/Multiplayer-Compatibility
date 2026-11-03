@@ -1,7 +1,10 @@
+using System.Collections.Generic;
+using System.Linq;
 using HarmonyLib;
 using Multiplayer.API;
 using RimWorld;
 using Verse;
+using Verse.AI;
 
 namespace Multiplayer.Compat;
 
@@ -46,6 +49,86 @@ public class NiceInventoryTab
             MP.RegisterSyncMethod(setForced);
         else
             Log.Warning("MPCompat :: Nice Inventory Tab - could not find OutfitForcedHandler:SetForced, skipping");
+
+        // Dialog_OptimizeEquipment ("Equipment master"): its Wear button runs the private CommandWear(),
+        // which starts a playerForced Wear job per chosen item and a RemoveApparel job per worn item it
+        // replaces, each straight through Pawn_JobTracker.StartJob, then winds jobsGivenThisTick back by
+        // reflection. None of that goes through TryTakeOrderedJob, so only the clicking client's pawn
+        // changes clothes. The selection (Solve) is computed locally; its result is sent instead.
+        var dialogType = AccessTools.TypeByName("NiceInventoryTab.Dialog_OptimizeEquipment");
+        var commandWear = dialogType == null ? null : AccessTools.DeclaredMethod(dialogType, "CommandWear", System.Type.EmptyTypes);
+        if (commandWear == null)
+        {
+            Log.Warning("MPCompat :: Nice Inventory Tab - could not find Dialog_OptimizeEquipment:CommandWear, the equipment optimizer will not be synced");
+            return;
+        }
+
+        optimizerPawn = AccessTools.FieldRefAccess<Pawn>(dialogType, "pawn");
+        optimizerFinalApparel = AccessTools.FieldRefAccess<List<Apparel>>(dialogType, "FinalApparel");
+        MP.RegisterSyncMethod(typeof(NiceInventoryTab), nameof(SyncedApplyOptimizedApparel));
+        MpCompat.harmony.Patch(commandWear, prefix: new HarmonyMethod(typeof(NiceInventoryTab), nameof(PreOptimizerCommandWear)));
+    }
+
+    private static AccessTools.FieldRef<object, Pawn> optimizerPawn;
+    private static AccessTools.FieldRef<object, List<Apparel>> optimizerFinalApparel;
+
+    // Same selection as the original CommandWear(): wear every chosen item that is not worn yet, is spawned
+    // and reachable, then take off every worn item that is not in the final set - in the same order.
+    private static bool PreOptimizerCommandWear(object __instance)
+    {
+        if (!MP.IsInMultiplayer || MP.IsExecutingSyncCommand)
+            return true;
+
+        var pawn = optimizerPawn(__instance);
+        if (pawn?.apparel == null)
+            return false;
+
+        var worn = pawn.apparel.WornApparel.ToHashSet();
+        var final = (optimizerFinalApparel(__instance) ?? new List<Apparel>()).ToHashSet();
+        var toWear = new List<Thing>();
+        var toDrop = new List<Thing>();
+        foreach (var apparel in final)
+        {
+            if (!worn.Contains(apparel) && apparel != null && apparel.Spawned &&
+                pawn.CanReserveAndReach(apparel, PathEndMode.Touch, Danger.Some))
+                toWear.Add(apparel);
+        }
+        foreach (var apparel in worn)
+        {
+            if (!final.Contains(apparel))
+                toDrop.Add(apparel);
+        }
+
+        if (toWear.Count > 0 || toDrop.Count > 0)
+            SyncedApplyOptimizedApparel(pawn, toWear, toDrop);
+        return false;
+    }
+
+    private static void SyncedApplyOptimizedApparel(Pawn pawn, List<Thing> toWear, List<Thing> toDrop)
+    {
+        if (pawn?.jobs == null || pawn.apparel == null)
+            return;
+
+        foreach (var thing in toWear)
+        {
+            if (thing is Apparel { Spawned: true })
+                StartForcedJob(pawn, JobMaker.MakeJob(JobDefOf.Wear, thing));
+        }
+        foreach (var thing in toDrop)
+        {
+            if (thing is Apparel apparel && pawn.apparel.Contains(apparel))
+                StartForcedJob(pawn, JobMaker.MakeJob(JobDefOf.RemoveApparel, thing));
+        }
+    }
+
+    // Mirrors the mod's CommandWear(Thing)/CommandDrop(Thing) + DecreateJobCounter.
+    private static void StartForcedJob(Pawn pawn, Job job)
+    {
+        job.playerForced = true;
+        pawn.jobs.StartJob(job, JobCondition.InterruptForced, null, resumeCurJobAfterwards: true, cancelBusyStances: true,
+            null, null, fromQueue: false, canReturnCurJobToPool: false, keepCarryingThingOverride: null,
+            continueSleeping: false, addToJobsThisTick: true, preToilReservationsCanFail: false);
+        pawn.jobs.jobsGivenThisTick--;
     }
 
     private static void TrySyncMethod(string methodName)
