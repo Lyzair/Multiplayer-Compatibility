@@ -71,6 +71,12 @@ namespace Multiplayer.Compat
 
         private static void Init()
         {
+            // BillStack_Delete_Detour.Prefix drops the bill's ExtendedBillData (and the local clipboard
+            // entry) before MP's sync intercept in the synced BillStack.Delete, i.e. on the issuer only
+            // and in interface - permanently if the delete command never executes. Skip it in interface
+            // and let the original run; the prefix then runs on every peer when the delete executes.
+            PatchingUtilities.PatchCancelInInterfaceSetResultToTrue("ImprovedWorkbenches.BillStack_Delete_Detour:Prefix");
+
             var storageType = AccessTools.TypeByName("ImprovedWorkbenches.ExtendedBillDataStorage");
             var restrictionStorageType = AccessTools.TypeByName("ImprovedWorkbenches.WorktableRestrictionDataStorage");
             var extendedDataType = AccessTools.TypeByName("ImprovedWorkbenches.ExtendedBillData");
