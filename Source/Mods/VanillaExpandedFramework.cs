@@ -157,8 +157,16 @@ namespace Multiplayer.Compat
             type = AccessTools.TypeByName("VEF.AnimalBehaviours.CompDiseasesAfterPeriod");
             MpCompat.RegisterLambdaMethod(type, "GetGizmos", 0).SetDebugOnly();
 
-            type = AccessTools.TypeByName("VEF.AnimalBehaviours.Pawn_GetGizmos_Patch");
-            MpCompat.RegisterLambdaDelegate(type, "Postfix", 1);
+            // Draft toggle for draftable animals. Current VEF (1.6 late / 1.7) moved it out of the
+            // Pawn.GetGizmos postfix into AnimalBehavioursPawnGizmos.GetGizmos (toggleAction is
+            // lambda 0, isActive lambda 1); older builds kept it as lambda 1 of the postfix.
+            type = AccessTools.TypeByName("VEF.AnimalBehaviours.AnimalBehavioursPawnGizmos");
+            if (type != null)
+                MpCompat.RegisterLambdaDelegate(type, "GetGizmos", 0);
+            else if ((type = AccessTools.TypeByName("VEF.AnimalBehaviours.Pawn_GetGizmos_Patch")) != null)
+                MpCompat.RegisterLambdaDelegate(type, "Postfix", 1);
+            else
+                Log.Warning("MPCompat :: Vanilla Expanded Framework - could not find the animal draft gizmo, drafting animals will not be synced");
 
             // Odyssey trained-ability toggles: disable (0) and enable (1) digging/corpse decay
             MpCompat.RegisterLambdaMethod("VEF.AnimalBehaviours.CompDigWhenHungry", "CompGetGizmosExtra", 0, 1);
