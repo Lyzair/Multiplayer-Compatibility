@@ -179,6 +179,7 @@ public class ARimWorldOfMagic
     private static void LatePatch()
     {
         MpCompatPatchLoader.LoadPatch<ARimWorldOfMagic>();
+        PatchSaveGameToFile();
 
         #region RNG
 
@@ -1483,11 +1484,43 @@ public class ARimWorldOfMagic
 
     #region Sync static fields on join
 
-    [MpCompatPrefix("Multiplayer.Client.Autosaving", "SaveGameToFile_Overwrite")]
-    private static void PreStartHosting() => isAutoSaving = true;
-    
-    [MpCompatFinalizer("Multiplayer.Client.Autosaving", "SaveGameToFile_Overwrite")]
-    private static void PostStartHosting() => isAutoSaving = false;
+    // Multiplayer has two overloads, (string, bool) forwarding to (string, GameDataSnapshot) which
+    // writes the file (and exposes the game when it got no snapshot) - an attribute naming only
+    // the method is ambiguous. Patch every overload; the depth counter keeps the flag set until
+    // the outermost call is done.
+    private static int autoSavingDepth = 0;
+
+    private static void PatchSaveGameToFile()
+    {
+        var methods = AccessTools.GetDeclaredMethods(AccessTools.TypeByName("Multiplayer.Client.Autosaving"))
+            .Where(m => m.Name == "SaveGameToFile_Overwrite")
+            .ToList();
+        if (methods.Count == 0)
+        {
+            Log.Error("MPCompat :: A RimWorld of Magic - could not find Multiplayer.Client.Autosaving.SaveGameToFile_Overwrite, static fields may be written into save files");
+            return;
+        }
+
+        foreach (var method in methods)
+        {
+            MpCompat.harmony.Patch(method,
+                prefix: new HarmonyMethod(typeof(ARimWorldOfMagic), nameof(PreStartHosting)),
+                finalizer: new HarmonyMethod(typeof(ARimWorldOfMagic), nameof(PostStartHosting)));
+        }
+    }
+
+    private static void PreStartHosting()
+    {
+        autoSavingDepth++;
+        isAutoSaving = true;
+    }
+
+    private static void PostStartHosting()
+    {
+        if (autoSavingDepth > 0)
+            autoSavingDepth--;
+        isAutoSaving = autoSavingDepth > 0;
+    }
 
     [MpCompatPostfix("Multiplayer.Client.Comp.MultiplayerGameComp", "ExposeData")]
     private static void PostMpCompExposeData()
