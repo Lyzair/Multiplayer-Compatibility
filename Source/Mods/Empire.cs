@@ -1,5 +1,10 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
 using HarmonyLib;
 using Multiplayer.API;
+using RimWorld;
 using Verse;
 
 namespace Multiplayer.Compat
@@ -15,22 +20,9 @@ namespace Multiplayer.Compat
     // MP.RegisterSyncMethod anywhere in the mod - same unsynced-gizmo-action shape as
     // KeyzAllowUtilities/TabulaRasa/etc. Four lambdas across two enclosing methods, all
     // compiler-generated instance methods closing over locals (pawn/found/p, milComp/bf) from
-    // the enclosing static Harmony patch method - RegisterLambdaDelegate, not
-    // RegisterLambdaMethod. Ordinals confirmed via ilspycmd -il against
-    // 1.6/Assemblies/Empire.dll.
-    //
-    // Postfix(ref Pawn __instance, ref IEnumerable<Gizmo> __result) - defense draft/undraft:
-    //   ordinal 0 = isActive lambda () => false (non-mutating, not registered)
-    //   ordinal 1 = draft toggleAction (DisplayClass0_0, closes over pawn/milComp) - SetFaction
-    //   ordinal 2 = undraft toggleAction (DisplayClass0_1, closes over found/milComp) - SetFaction
-    //   ordinal 3 = Lord predicate used by the undraft body, not itself a gizmo action
-    //
-    // TryAddOffenseDraftGizmo(Pawn pawn, BattlefieldContext bf, ref IEnumerable<Gizmo> result) -
-    // offense mirror:
-    //   ordinal 0 = isActive lambda () => false (non-mutating, not registered)
-    //   ordinal 1 = draft toggleAction (DisplayClass1_1, closes over p/bf) - SetFaction
-    //   ordinal 2 = undraft toggleAction (DisplayClass1_2, closes over found/bf) - SetFaction
-    //   ordinal 3 = Lord predicate, not itself a gizmo action
+    // the enclosing static Harmony patch method. The 1.6 build had them as lambdas 1 and 2 of
+    // Postfix and of TryAddOffenseDraftGizmo; the 1.7 build moved them into MakeDraftToggle /
+    // HookUndraftToggle with captures a sync delegate cannot carry - see PatchPawnDraftGizmos.
     //
     // A separate lead in the same sweep, FCPolicyBehavior_Feudal.GetMainTabActionButtons
     // (1.6/Source/Core/FactionColonies/Settlements/Behaviors/FCPolicyBehavior_Feudal.cs), is a
@@ -75,18 +67,42 @@ namespace Multiplayer.Compat
             LongEventHandler.ExecuteWhenFinished(Init);
         }
 
+        // Each part on its own: on 1.7 the first one threw (lambda ordinals of a refactored
+        // PawnDraftGizmos) and took every later registration in this post-long-event action with it.
         private static void Init()
         {
-            PatchPawnDraftGizmos();
-            PatchFCPolicyBehaviorFeudal();
-            PatchCompPowerEmpire();
-            PatchSettlementMilitary();
-            PatchOffenseControls();
-            PatchFactionInteraction();
-            PatchTaxSpot();
-            PatchCapitalSpot();
+            foreach (var (patch, name) in new (Action, string)[]
+                     {
+                         (PatchPawnDraftGizmos, "draft gizmos"),
+                         (PatchFCPolicyBehaviorFeudal, "feudal mercenary request"),
+                         (PatchCompPowerEmpire, "empire power output"),
+                         (PatchSettlementMilitary, "defend colony"),
+                         (PatchOffenseControls, "offense controls"),
+                         (PatchFactionInteraction, "faction interaction"),
+                         (PatchExclusiveSpots, "tax and capital spots"),
+                     })
+            {
+                try
+                {
+                    patch();
+                }
+                catch (Exception e)
+                {
+                    Log.Error($"MPCompat :: Empire - failed to patch {name}: {e}");
+                }
+            }
         }
 
+        // Since the 1.7 refactor PawnDraftGizmos builds its toggles in two helpers:
+        //   MakeDraftToggle(pawn, bf, groupKey)  - draft an Empire defender/attacker: SetFaction to
+        //       the player, draft, bf.draftedNPCs.Add. Lambda closes over pawn and a
+        //       BattlefieldContext (no sync worker).
+        //   HookUndraftToggle(ref result, found, draftedNPCs, isRejoinLordJob, beforeRejoin) -
+        //       replaces the vanilla draft toggle's action to hand the pawn back. Closes over three
+        //       delegates, which a sync delegate cannot carry (they arrive null).
+        // So neither is synced as a delegate. A prefix on each toggle action sends the pawn and
+        // which action it was; inside the command every peer rebuilds the pawn's gizmos (the
+        // postfix derives them from synced state) and runs the matching toggle there.
         private static void PatchPawnDraftGizmos()
         {
             var type = AccessTools.TypeByName("FactionColonies.PawnDraftGizmos");
@@ -96,10 +112,105 @@ namespace Multiplayer.Compat
                 return;
             }
 
-            // Defense draft/undraft toggles.
-            MpCompat.RegisterLambdaDelegate(type, "Postfix", 1, 2);
-            // Offense mirror draft/undraft toggles.
-            MpCompat.RegisterLambdaDelegate(type, "TryAddOffenseDraftGizmo", 1, 2);
+            if (AccessTools.DeclaredMethod(type, "MakeDraftToggle") == null)
+            {
+                // Pre-refactor builds: the toggles were lambdas 1 and 2 of both patch methods,
+                // capturing only syncable locals.
+                MpCompat.RegisterLambdaDelegate(type, "Postfix", 1, 2);
+                MpCompat.RegisterLambdaDelegate(type, "TryAddOffenseDraftGizmo", 1, 2);
+                return;
+            }
+
+            RegisterGizmoAction(VoidLambda(type, "MakeDraftToggle"), "pawn");
+            RegisterGizmoAction(VoidLambda(type, "HookUndraftToggle"), "found");
+        }
+
+        // The single parameterless void lambda of a method - the toggle action; the others are
+        // isActive getters and predicates.
+        private static MethodInfo VoidLambda(Type type, string method)
+        {
+            var parentId = MpMethodUtil.GetMethodDebugId(AccessTools.DeclaredMethod(type, method));
+            var candidates = type.GetNestedTypes(AccessTools.all)
+                .Where(t => t.Name.StartsWith($"<>c__DisplayClass{parentId}_"))
+                .SelectMany(AccessTools.GetDeclaredMethods)
+                .Concat(AccessTools.GetDeclaredMethods(type))
+                .Where(m => m.Name.StartsWith($"<{method}>b__") && m.ReturnType == typeof(void) && m.GetParameters().Length == 0)
+                .ToArray();
+            if (candidates.Length != 1)
+                throw new Exception($"expected one void lambda in {type}::{method}, found {candidates.Length}");
+            return candidates[0];
+        }
+
+        // Toggle/command actions synced by re-deriving the gizmo on every peer, keyed by the
+        // lambda's declaring type (generic definition) and name.
+        private static readonly List<MethodInfo> gizmoActions = [];
+        private static readonly Dictionary<string, (int index, AccessTools.FieldRef<object, Thing> thing)> gizmoActionByKey = [];
+        private static bool gizmoActionSyncRegistered;
+
+        private static string ActionKey(MethodInfo m)
+        {
+            var declaring = m.DeclaringType!;
+            if (declaring.IsGenericType)
+                declaring = declaring.GetGenericTypeDefinition();
+            return declaring.FullName + "::" + m.Name;
+        }
+
+        // thingField: the captured field holding the gizmo's owner, null when the lambda is an
+        // instance method of the owner itself.
+        private static void RegisterGizmoAction(MethodInfo lambda, string thingField)
+        {
+            if (!gizmoActionSyncRegistered)
+            {
+                MP.RegisterSyncMethod(typeof(Empire), nameof(SyncedGizmoAction)).CancelIfAnyArgNull();
+                gizmoActionSyncRegistered = true;
+            }
+
+            var key = ActionKey(lambda);
+            if (!gizmoActionByKey.ContainsKey(key))
+            {
+                gizmoActions.Add(lambda);
+                gizmoActionByKey[key] = (gizmoActions.Count - 1,
+                    thingField == null ? null : AccessTools.FieldRefAccess<Thing>(lambda.DeclaringType, thingField));
+            }
+
+            MpCompat.harmony.Patch(lambda, prefix: new HarmonyMethod(typeof(Empire), nameof(PreGizmoAction)));
+        }
+
+        private static bool PreGizmoAction(object __instance, MethodBase __originalMethod)
+        {
+            if (!MP.IsInMultiplayer || MP.IsExecutingSyncCommand)
+                return true;
+            if (!gizmoActionByKey.TryGetValue(ActionKey((MethodInfo)__originalMethod), out var action))
+                return true;
+
+            var thing = action.thing == null ? __instance as Thing : action.thing(__instance);
+            if (thing == null)
+                return true;
+
+            SyncedGizmoAction(thing, action.index);
+            return false;
+        }
+
+        private static void SyncedGizmoAction(Thing thing, int index)
+        {
+            if (index < 0 || index >= gizmoActions.Count)
+                return;
+
+            var key = ActionKey(gizmoActions[index]);
+            foreach (var gizmo in thing.GetGizmos())
+            {
+                var del = gizmo switch
+                {
+                    Command_Toggle toggle => (Delegate)toggle.toggleAction,
+                    Command_Action command => command.action,
+                    _ => null,
+                };
+                if (del?.Method is not { } method || ActionKey(method) != key)
+                    continue;
+
+                del.DynamicInvoke();
+                return;
+            }
         }
 
         // FCPolicyBehavior_Feudal.GetMainTabActionButtons's "Request Mercenary" onClick lambda
@@ -193,34 +304,29 @@ namespace Multiplayer.Compat
             MpCompat.RegisterLambdaDelegate(type, "PeacefulAction", 0);
         }
 
-        // Building_TaxSpot.GetGizmos's toggle sets isActiveTaxDeliverySpot (and disables other
-        // tax spots) directly - unsynced. Ordinal 1 (after the ordinal-0 isActive getter); an
-        // instance method directly on the type, no display class.
-        private static void PatchTaxSpot()
+        // Building_TaxSpot / Building_CapitalSpot toggles set isActive (and deactivate the other
+        // spots; the capital one also writes FactionFC.capitalLocation) directly - unsynced. Since
+        // the 1.7 refactor the toggle lives in their generic base Building_ExclusiveSpot<TSelf>
+        // (GetGizmos lambda 1, after the isActive getter). Its code is shared between both
+        // instantiations, so it is synced through the gizmo-action prefix (keyed per generic
+        // definition) rather than MP.RegisterSyncMethod on one closed method.
+        private static void PatchExclusiveSpots()
         {
-            var type = AccessTools.TypeByName("FactionColonies.Building_TaxSpot");
-            if (type == null)
+            foreach (var spotName in new[] { "FactionColonies.Building_TaxSpot", "FactionColonies.Building_CapitalSpot" })
             {
-                Log.Warning("MPCompat :: Empire - could not find type FactionColonies.Building_TaxSpot, skipping");
-                return;
+                var spot = AccessTools.TypeByName(spotName);
+                if (spot == null)
+                {
+                    Log.Warning($"MPCompat :: Empire - could not find type {spotName}, skipping");
+                    continue;
+                }
+
+                var owner = spot.BaseType is { IsGenericType: true } baseType &&
+                            baseType.GetGenericTypeDefinition().Name.StartsWith("Building_ExclusiveSpot")
+                    ? baseType
+                    : spot; // pre-refactor: the toggle was the spot's own GetGizmos lambda 1
+                RegisterGizmoAction(MpMethodUtil.GetLambda(owner, "GetGizmos", lambdaOrdinal: 1), null);
             }
-
-            MpCompat.RegisterLambdaMethod(type, "GetGizmos", 1);
-        }
-
-        // Building_CapitalSpot.GetGizmos's toggle sets isActiveCapitalSpot (and, via
-        // SetAsEmpireCapital, FactionFC.capitalLocation) directly - unsynced. Same shape as
-        // Building_TaxSpot: ordinal 1, instance method, no display class.
-        private static void PatchCapitalSpot()
-        {
-            var type = AccessTools.TypeByName("FactionColonies.Building_CapitalSpot");
-            if (type == null)
-            {
-                Log.Warning("MPCompat :: Empire - could not find type FactionColonies.Building_CapitalSpot, skipping");
-                return;
-            }
-
-            MpCompat.RegisterLambdaMethod(type, "GetGizmos", 1);
         }
     }
 }
