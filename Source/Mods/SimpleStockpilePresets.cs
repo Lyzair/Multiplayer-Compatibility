@@ -21,13 +21,24 @@ namespace Multiplayer.Compat
             commandType = AccessTools.TypeByName("SimpleStockpilePresets.Command_StorageSettingsPresets");
             filterField = AccessTools.FieldRefAccess<ThingFilter>(commandType, "filter");
 
-            // ProcessInput's first 2 lambdas (0, 1) are the "EggsFertilized"/"MedicineHerbal" LINQ
-            // lookups, not gizmo actions. The 15 preset picks start at lambda 2: GeneralFreezer(2),
-            // FreezerNoMeals(3), Meals(4), GeneralStorage(5), GeneralMedical(6), Drugs(7),
-            // MaterialsOutside(8), Materials(9), VariousOthers(10), Shells(11), Weapons(12),
-            // CleanApparel(13), TaintedApparel(14), Chunks(15), Rotting(16)
-            MpCompat.RegisterLambdaMethod(commandType, "ProcessInput", 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
-                .SetContext(SyncContext.MapSelected);
+            // Each preset in ProcessInput's float menu is a lambda closing over `this` only, so the
+            // compiler emits it as a parameterless void instance method on the command itself
+            // (<ProcessInput>b__N_M). Their ordinals are build-specific: the 1.6 build put two LINQ
+            // predicates (static, on <>c) first and the presets at 2..16, the 1.7 build has no LINQ
+            // there and numbers the 15 presets 0..14. Select them by shape instead of by ordinal.
+            var presets = AccessTools.GetDeclaredMethods(commandType)
+                .Where(m => !m.IsStatic && m.ReturnType == typeof(void) && m.GetParameters().Length == 0 &&
+                            m.Name.StartsWith("<ProcessInput>b__"))
+                .OrderBy(m => int.Parse(m.Name.Substring(m.Name.LastIndexOf('_') + 1)))
+                .ToArray();
+            if (presets.Length == 0)
+            {
+                Log.Error("MPCompat :: Simple Stockpile Presets - found no preset lambdas in Command_StorageSettingsPresets.ProcessInput, presets will not be synced");
+                return;
+            }
+
+            foreach (var preset in presets)
+                MP.RegisterSyncMethod(preset).SetContext(SyncContext.MapSelected);
             MP.RegisterSyncWorker<Command>(SyncWorker, commandType);
         }
 
