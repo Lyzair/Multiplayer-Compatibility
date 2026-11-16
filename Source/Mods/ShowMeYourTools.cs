@@ -29,6 +29,15 @@ namespace Multiplayer.Compat
             // returns early unless ShouldSpawnMotesAt (camera-dependent), then draws rect.RandomCell
             // and four Rand.Range per dust puff - only the client seeing the site consumes them.
             PatchingUtilities.PatchPushPopRand("JobEffects.CompletionBurst:Spawn");
+            // Tree-chop leaf fall: Patch_Plant_PlantCollected.Postfix (runs inside Plant.PlantCollected, i.e.
+            // simulation) -> ToolAnimator.SpawnTreeFallLeaves -> SpawnLeafFall (Rand.Range per leaf). The
+            // ShouldSpawnMotesAt/camera gate inside means only the peer viewing the map rolls (desync-09-0816-1518).
+            PatchingUtilities.PatchPushPopRand("JobEffects.ToolAnimator:SpawnTreeFallLeaves");
+            // Every remaining visual Rand user (SpawnImpact/Bits/Spray/Sweat/Salt/Quench/Pin/Threads/Head/Pour/
+            // DrawActive jitter) hangs off OnPawnRendered (draw-time, camera-dependent); one push/pop covers them all.
+            PatchingUtilities.PatchPushPopRand("JobEffects.ToolAnimator:OnPawnRendered");
+            // Seasonal leaf tint rolls Rand for fall colours; called from both simulation bursts and draw code.
+            PatchingUtilities.PatchPushPopRand("JobEffects.SeasonalTint:Leaf");
         }
     }
 }
