@@ -1,4 +1,5 @@
-﻿using System.Collections;
+﻿using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
@@ -14,14 +15,11 @@ namespace Multiplayer.Compat
     [MpCompatFor("Orion.Hospitality")]
     public class Hospitality
     {
-        // CompUtility
-        private static AccessTools.FieldRef<IDictionary> guestCompsField;
-        // RelationUtility
-        private static AccessTools.FieldRef<IDictionary> relationCacheField;
-        // GenericUtility
-        private static AccessTools.FieldRef<IDictionary> travelDaysCacheField;
-        // GuestUtility
-        private static AccessTools.FieldRef<IDictionary> relatedCacheField;
+        // Static caches cleared on game load/resync: CompUtility.guestComps, RelationUtility.relationCache,
+        // GenericUtility.travelDaysCache (1.6) / travelTicksCache (1.7), GuestUtility.relatedCache.
+        // Hospitality's 1.7 build (1.1.9) made guestComps and relationCache ConditionalWeakTables, which are
+        // no IDictionary; the caches are read as object and cleared through their own Clear().
+        private static readonly List<FieldInfo> cacheFields = new();
         private static AccessTools.FieldRef<int> relatedCacheNextClearTickField;
 
         // CompUtility
@@ -85,17 +83,12 @@ namespace Multiplayer.Compat
         {
             // Cache
             {
-                var type = AccessTools.TypeByName("Hospitality.Utilities.CompUtility");
-                guestCompsField = AccessTools.StaticFieldRefAccess<IDictionary>(AccessTools.DeclaredField(type, "guestComps"));
+                AddCacheField("Hospitality.Utilities.CompUtility", "guestComps");
+                AddCacheField("Hospitality.Utilities.RelationUtility", "relationCache");
+                AddCacheField("Hospitality.Utilities.GenericUtility", "travelDaysCache", "travelTicksCache");
+                AddCacheField("Hospitality.Utilities.GuestUtility", "relatedCache");
 
-                type = AccessTools.TypeByName("Hospitality.Utilities.RelationUtility");
-                relationCacheField = AccessTools.StaticFieldRefAccess<IDictionary>(AccessTools.DeclaredField(type, "relationCache"));
-
-                type = AccessTools.TypeByName("Hospitality.Utilities.GenericUtility");
-                travelDaysCacheField = AccessTools.StaticFieldRefAccess<IDictionary>(AccessTools.DeclaredField(type, "travelDaysCache"));
-
-                type = AccessTools.TypeByName("Hospitality.Utilities.GuestUtility");
-                relatedCacheField = AccessTools.StaticFieldRefAccess<IDictionary>(AccessTools.DeclaredField(type, "relatedCache"));
+                var type = AccessTools.TypeByName("Hospitality.Utilities.GuestUtility");
                 relatedCacheNextClearTickField = AccessTools.StaticFieldRefAccess<int>(AccessTools.DeclaredField(type, "relatedCacheNextClearTick"));
 
                 MpCompat.harmony.Patch(AccessTools.DeclaredMethod(typeof(GameComponentUtility), nameof(GameComponentUtility.FinalizeInit)),
@@ -131,21 +124,41 @@ namespace Multiplayer.Compat
             return false;
         }
 
+        private static void AddCacheField(string typeName, params string[] fieldNames)
+        {
+            var type = AccessTools.TypeByName(typeName);
+            foreach (var name in fieldNames)
+            {
+                var field = type == null ? null : AccessTools.DeclaredField(type, name);
+                if (field is not { IsStatic: true })
+                    continue;
+                if (AccessTools.Method(field.FieldType, "Clear", Type.EmptyTypes) == null)
+                {
+                    Log.Warning($"MPCompat :: Hospitality - cache {typeName}.{name} ({field.FieldType}) has no Clear(), not cleared on load");
+                    return;
+                }
+                cacheFields.Add(field);
+                return;
+            }
+            Log.Warning($"MPCompat :: Hospitality - could not find cache {typeName}.{string.Join("/", fieldNames)}, not cleared on load");
+        }
+
         private static void ClearCache()
         {
-            // CompUtility
-            guestCompsField().Clear();
-
-            // RelationUtility
-            relationCacheField().Clear();
-
-            // GenericUtility
-            // This one probably doesn't need clearing, but it will just keep on filling up with
-            // more data each time someone desyncs, or a game is loaded, etc.
-            travelDaysCacheField().Clear();
+            // travelDays/travelTicks cache probably doesn't need clearing, but it will just keep on filling up
+            // with more data each time someone desyncs, or a game is loaded, etc.
+            foreach (var field in cacheFields)
+            {
+                var cache = field.GetValue(null);
+                if (cache == null)
+                    continue;
+                if (cache is IDictionary dict)
+                    dict.Clear();
+                else
+                    AccessTools.Method(cache.GetType(), "Clear", Type.EmptyTypes).Invoke(cache, null);
+            }
 
             // GuestUtility
-            relatedCacheField().Clear();
             relatedCacheNextClearTickField() = 0;
 
             // Hospitality.Patches.ThingFilter_Patch.Allows:bedNameToThing doesn't look like it needs clearing
