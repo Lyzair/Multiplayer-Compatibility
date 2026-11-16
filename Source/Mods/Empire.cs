@@ -5,6 +5,7 @@ using System.Reflection;
 using HarmonyLib;
 using Multiplayer.API;
 using RimWorld;
+using RimWorld.Planet;
 using Verse;
 
 namespace Multiplayer.Compat
@@ -272,20 +273,48 @@ namespace Multiplayer.Compat
 
         // WorldObjectComp_OffenseControls: "Join Attack" (GetCaravanGizmos) calls
         // BattlefieldContext.CaravanJoinAttack directly; "Withdraw" (GetGizmos) sets
-        // bf.endingBattle and calls bf.EndOffense via a queued long event. Both lambdas close
-        // over captured locals (bf, and bf/caravan respectively) - unsynced. ("Watch Battle" in
-        // the same GetGizmos, ordinal 3, is a camera jump only - not registered.)
+        // bf.endingBattle and calls bf.EndOffense via a queued long event (Multiplayer holds the
+        // tick while a long event is queued, so it runs at the same tick on every peer). Both
+        // lambdas close over captured locals (bf/caravan, and bf) - unsynced. ("Watch Battle" in
+        // the same GetGizmos is a camera jump only - not registered.)
+        // BattlefieldContext is a plain IExposable with no sync worker, so the delegates could not
+        // be sent (#52); it is synced as its tile, the key of
+        // FindFC.MilitaryManager.battlefields (one context per battle tile).
         private static void PatchOffenseControls()
         {
             var type = AccessTools.TypeByName("FactionColonies.WorldObjectComp_OffenseControls");
-            if (type == null)
+            var bfType = AccessTools.TypeByName("FactionColonies.BattlefieldContext");
+            var managerGetter = AccessTools.PropertyGetter("FactionColonies.FindFC:MilitaryManager");
+            if (type == null || bfType == null || managerGetter == null)
             {
-                Log.Warning("MPCompat :: Empire - could not find type FactionColonies.WorldObjectComp_OffenseControls, skipping");
+                Log.Warning("MPCompat :: Empire - could not find WorldObjectComp_OffenseControls, BattlefieldContext or FindFC.MilitaryManager, skipping");
                 return;
             }
 
-            MpCompat.RegisterLambdaDelegate(type, "GetCaravanGizmos", 0);
-            MpCompat.RegisterLambdaDelegate(type, "GetGizmos", 0);
+            getMilitaryManager = AccessTools.MethodDelegate<Func<object>>(managerGetter);
+            getBattlefield = MethodInvoker.GetHandler(AccessTools.DeclaredMethod(managerGetter.ReturnType, "GetBattlefield", [typeof(PlanetTile)]));
+            battlefieldTile = AccessTools.FieldRefAccess<PlanetTile>(bfType, "tile");
+            MP.RegisterSyncWorker<object>(SyncBattlefieldContext, bfType);
+
+            MpCompat.RegisterLambdaDelegate(type, "GetCaravanGizmos", 0)[0].CancelIfAnyFieldNull();
+            MpCompat.RegisterLambdaDelegate(type, "GetGizmos", 0)[0].CancelIfAnyFieldNull();
+        }
+
+        private static Func<object> getMilitaryManager;
+        private static FastInvokeHandler getBattlefield;
+        private static AccessTools.FieldRef<object, PlanetTile> battlefieldTile;
+
+        private static void SyncBattlefieldContext(SyncWorker sync, ref object bf)
+        {
+            if (sync.isWriting)
+            {
+                sync.Write(bf == null ? PlanetTile.Invalid : battlefieldTile(bf));
+                return;
+            }
+
+            var tile = sync.Read<PlanetTile>();
+            var manager = tile.Valid ? getMilitaryManager() : null;
+            bf = manager == null ? null : getBattlefield(manager, tile);
         }
 
         // WorldObjectComp_FactionInteraction.PeacefulAction's "Increase Relations" gizmo calls
