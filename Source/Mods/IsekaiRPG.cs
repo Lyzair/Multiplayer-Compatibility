@@ -707,7 +707,9 @@ namespace Multiplayer.Compat
                         default: itemDefName = $"Isekai_Rune_{runeBaseName}"; break;
                     }
 
-                    Map map = equipment.MapHeld ?? Find.CurrentMap;
+                    // Not Find.CurrentMap: that is the viewing player's map (a world command keeps the local one), so a
+                    // rune held off-map would be taken from a different stack on each client. Fall back to Find.Maps order.
+                    Map map = equipment.MapHeld;
                     Thing runeItem = null;
                     if (map?.listerThings?.AllThings != null)
                     {
