@@ -106,6 +106,15 @@ namespace Multiplayer.Compat
     //   read by the outcome toil. When the ritual dialog opens, the choice (serialized with the
     //   mod's own soul string format) is sent as a synced command that sets the statics on every
     //   peer. A client joining while a ritual runs still lacks them (the mod keeps them unsaved).
+    // - Soul and overseer ids: HediffComp_SoulID (CompPostMake and the lazy soulID getter),
+    //   HediffComp_LesserUndeadSpawner.CompPostMake (SeerID) and PsychicRitualToil_ExuviaOutcome.End
+    //   create them with Guid.NewGuid, so the same soul gets a different id on every peer. The ids
+    //   are compared across peers: the Enduvia outcome matches every pawn's soul id against the
+    //   synced SelectedSoulID (Success vs CatastrophicFailure), designators and the dimension/heist
+    //   code look buildings up by ownerSoulID strings sent from the choosing client. In MP
+    //   simulation the Guid is drawn from Verse.Rand instead; in the interface and outside MP it
+    //   stays Guid.NewGuid. ExposeData's legacy-save fallback is left alone (a join loads the
+    //   host's save, which already carries the id).
     // Not synced, by design: Dialog_ManageUndeadGenes and the colonist-bar hide toggles edit mod
     // settings (local per player); saved-soul files on disk stay per machine.
     [MpCompatFor("6224y.onewithdeath")]
@@ -152,6 +161,59 @@ namespace Multiplayer.Compat
             PatchSmallDialogs();
             PatchBookOfTheDead();
             PatchEnduviaSoul();
+            PatchSoulIds();
+        }
+
+        private static readonly MethodInfo GuidNewGuid = AccessTools.DeclaredMethod(typeof(Guid), nameof(Guid.NewGuid));
+
+        private static void PatchSoulIds()
+        {
+            var transpiler = new HarmonyMethod(typeof(OneWithDeath), nameof(ReplaceNewGuid));
+            foreach (var name in new[]
+                     {
+                         "OneWithDeath.HediffComp_SoulID:get_soulID",
+                         "OneWithDeath.HediffComp_SoulID:CompPostMake",
+                         "OneWithDeath.HediffComp_LesserUndeadSpawner:CompPostMake",
+                         "OneWithDeath.PsychicRitualToil_ExuviaOutcome:End",
+                     })
+            {
+                var method = AccessTools.DeclaredMethod(name);
+                if (method == null)
+                    Log.Warning($"MPCompat :: OneWithDeath - could not find {name}, its Guid ids stay per peer");
+                else
+                    MpCompat.harmony.Patch(method, transpiler: transpiler);
+            }
+        }
+
+        private static IEnumerable<CodeInstruction> ReplaceNewGuid(IEnumerable<CodeInstruction> instr, MethodBase original)
+        {
+            var replaced = 0;
+            foreach (var ci in instr)
+            {
+                if (ci.Calls(GuidNewGuid))
+                {
+                    ci.operand = AccessTools.DeclaredMethod(typeof(OneWithDeath), nameof(SyncedNewGuid));
+                    replaced++;
+                }
+
+                yield return ci;
+            }
+
+            if (replaced == 0)
+                Log.Warning($"MPCompat :: OneWithDeath - no Guid.NewGuid call replaced in {original.FullDescription()}");
+        }
+
+        private static Guid SyncedNewGuid()
+        {
+            if (!MP.IsInMultiplayer || MP.InInterface)
+                return Guid.NewGuid();
+
+            var bytes = new byte[16];
+            for (var i = 0; i < bytes.Length; i += 4)
+                BitConverter.GetBytes(Rand.Int).CopyTo(bytes, i);
+            bytes[7] = (byte)((bytes[7] & 0x0F) | 0x40); // version 4
+            bytes[8] = (byte)((bytes[8] & 0x3F) | 0x80); // RFC 4122 variant
+            return new Guid(bytes);
         }
 
         private static void PatchOwnerlessDimensionalCore()
