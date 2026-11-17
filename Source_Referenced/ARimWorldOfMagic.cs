@@ -388,6 +388,18 @@ public class ARimWorldOfMagic
 
     #region Autocasting
 
+    private static object lastAutoCastPower;
+    private static int lastAutoCastFrame = -1;
+
+    private static bool IsRepeatedAutoCastClick(object power)
+    {
+        if (power == lastAutoCastPower && Time.frameCount == lastAutoCastFrame)
+            return true;
+        lastAutoCastPower = power;
+        lastAutoCastFrame = Time.frameCount;
+        return false;
+    }
+
     private static void SyncMagicPowerAutoCast(MagicPower magicPower, bool target, Pawn pawn)
     {
         if (!MP.IsInMultiplayer)
@@ -396,11 +408,10 @@ public class ARimWorldOfMagic
             return;
         }
 
-        // Prevent spam
-        // The gizmo normally has a 5 tick cooldown before being able to change the auto cast state
-        if (magicPower.interactionTick >= Find.TickManager.TicksGame)
+        // Prevent spam: the gizmo calls the setter on every OnGUI pass of the click frame; the game's own 5 tick
+        // cooldown (interactionTick) is simulation state, so it is only read here - the synced call sets it on all peers.
+        if (magicPower.interactionTick >= Find.TickManager.TicksGame || IsRepeatedAutoCastClick(magicPower))
             return;
-        magicPower.interactionTick = Find.TickManager.TicksGame + 5;
 
         SyncedSetMagicAutoCast(pawn, magicPower.abilityDef, target);
     }
@@ -413,11 +424,10 @@ public class ARimWorldOfMagic
             return;
         }
 
-        // Prevent spam
-        // The gizmo normally has a 5 tick cooldown before being able to change the auto cast state
-        if (mightPower.interactionTick >= Find.TickManager.TicksGame)
+        // Prevent spam: the gizmo calls the setter on every OnGUI pass of the click frame; the game's own 5 tick
+        // cooldown (interactionTick) is simulation state, so it is only read here - the synced call sets it on all peers.
+        if (mightPower.interactionTick >= Find.TickManager.TicksGame || IsRepeatedAutoCastClick(mightPower))
             return;
-        mightPower.interactionTick = Find.TickManager.TicksGame + 5;
 
         SyncedSetMightAutoCast(pawn, mightPower.abilityDef, target);
     }
