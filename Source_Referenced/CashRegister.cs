@@ -15,12 +15,6 @@ namespace Multiplayer.Compat
     [MpCompatFor("Orion.CashRegister")]
     internal class CashRegister
     {
-        #region Fields
-
-        private const int CheckInterval = 60;
-
-        #endregion
-
         #region Main patch
 
         public CashRegister(ModContentPack mod)
@@ -52,17 +46,10 @@ namespace Multiplayer.Compat
             // Real time usage
             {
                 MpCompat.harmony.Patch(AccessTools.DeclaredPropertyGetter(typeof(Building_CashRegister), nameof(Building_CashRegister.IsActive)),
-                    prefix: new HarmonyMethod(typeof(CashRegister), nameof(PreIsActive)),
-                    postfix: new HarmonyMethod(typeof(CashRegister), nameof(PostIsActive)));
+                    prefix: new HarmonyMethod(typeof(CashRegister), nameof(PreIsActive)));
 
                 MpCompat.harmony.Patch(AccessTools.DeclaredMethod(typeof(Building_CashRegister), nameof(Building_CashRegister.HasToWork)),
-                    prefix: new HarmonyMethod(typeof(CashRegister), nameof(PreHasToWork)),
-                    postfix: new HarmonyMethod(typeof(CashRegister), nameof(PostHasToWork)));
-
-                MpCompat.harmony.Patch(AccessTools.DeclaredMethod(typeof(Building_CashRegister), nameof(Building_CashRegister.ExposeData)),
-                    prefix: new HarmonyMethod(typeof(CashRegister), nameof(InitFieldsExposeData)));
-                MpCompat.harmony.Patch(AccessTools.DeclaredMethod(typeof(Building_CashRegister), nameof(Building_CashRegister.PostMake)),
-                    prefix: new HarmonyMethod(typeof(CashRegister), nameof(InitFieldsPostMake)));
+                    prefix: new HarmonyMethod(typeof(CashRegister), nameof(PreHasToWork)));
             }
         }
 
@@ -288,89 +275,44 @@ namespace Multiplayer.Compat
 
         #region Real time usage
 
-        private static bool PreIsActive(ref float ___lastActiveCheck, bool ___isActive, ref bool __result, out bool __state)
+        // Building_CashRegister.IsActive and HasToWork cache their result for 0.7 s of
+        // Time.realtimeSinceStartup. Gastronomy's WorkGiver_StandBy and
+        // RestaurantController.IsOpenedRightNow (AnyRegisterOpen) read them from simulation,
+        // so peers refreshing at different ticks disagree on whether the restaurant is open
+        // and who has to stand at the register. A tick-stamped cache is not enough either:
+        // isActive, activePawns and the timestamps are not saved, so a client joining from a
+        // snapshot starts with an empty cache while the host keeps its old one.
+        //
+        // In MP the simulation therefore always recomputes (timestamp forced into the past, the
+        // original runs), and the interface reads the last simulated value without touching it.
+        private static bool PreIsActive(ref float ___lastActiveCheck, bool ___isActive, ref bool __result)
         {
-            // Let it run normally in vanilla
             if (!MP.IsInMultiplayer)
-            {
-                __state = false;
                 return true;
+
+            if (MP.InInterface)
+            {
+                __result = ___isActive;
+                return false;
             }
 
-            if (!MP.InInterface && ___lastActiveCheck <= Find.TickManager.TicksGame)
-            {
-                // Force the code to re-check isActive
-                ___lastActiveCheck = float.MinValue;
-                // Force postfix to change lastActiveCheck to use ticks instead of real time
-                __state = true;
-                return true;
-            }
-
-            __state = false;
-            // Disable the method and just return the result ourselves, as the original code would re-calculate the value
-            __result = ___isActive;
-            return false;
+            ___lastActiveCheck = float.MinValue;
+            return true;
         }
 
-        private static void PostIsActive(ref float ___lastActiveCheck, bool __state)
+        private static bool PreHasToWork(Pawn pawn, ref float ___lastCheckActivePawns, HashSet<Pawn> ___activePawns, ref bool __result)
         {
-            // If prefix forced the original code to run, we need to change it to use ticks
-            if (__state)
-                ___lastActiveCheck = Find.TickManager.TicksGame + CheckInterval;
-        }
-
-        private static bool PreHasToWork(Pawn pawn, ref float ___lastCheckActivePawns, HashSet<Pawn> ___activePawns, ref bool __result, out bool __state)
-        {
-            // Let it run normally in vanilla
             if (!MP.IsInMultiplayer)
-            {
-                __state = false;
                 return true;
+
+            if (MP.InInterface)
+            {
+                __result = ___activePawns.Contains(pawn);
+                return false;
             }
 
-            if (!MP.InInterface && ___lastCheckActivePawns <= Find.TickManager.TicksGame)
-            {
-                // Force the code to re-check isActive
-                ___lastCheckActivePawns = float.MinValue;
-                // Force postfix to change lastActiveCheck to use ticks instead of real time
-                __state = true;
-                return true;
-            }
-
-            __state = false;
-            // Disable the method and just return the result ourselves, as the original code would re-calculate the value
-            __result = ___activePawns.Contains(pawn);
-            return false;
-        }
-
-        private static void PostHasToWork(ref float ___lastCheckActivePawns, bool __state)
-        {
-            // If prefix forced the original code to run, we need to change it to use ticks
-            if (__state)
-                ___lastCheckActivePawns = Find.TickManager.TicksGame + CheckInterval;
-        }
-
-        private static void InitFieldsPostMake(Building_CashRegister __instance, ref float ___lastActiveCheck, ref float ___lastCheckActivePawns)
-        {
-            if (MP.IsInMultiplayer)
-                InitCheckTicks(__instance, out ___lastActiveCheck, out ___lastCheckActivePawns);
-        }
-
-        private static void InitFieldsExposeData(Building_CashRegister __instance, ref float ___lastActiveCheck, ref float ___lastCheckActivePawns)
-        {
-            if (MP.IsInMultiplayer && Scribe.mode == LoadSaveMode.PostLoadInit)
-                InitCheckTicks(__instance, out ___lastActiveCheck, out ___lastCheckActivePawns);
-        }
-
-        private static void InitCheckTicks(Building_CashRegister instance, out float lastActiveCheck, out float lastCheckActivePawns)
-        {
-            // Ensure the tick at which the checks happen will be slightly staggered
-            // so they all aren't done at the same tick for every single register.
-            // It won't happen every 60 ticks anyway, as the checks tend to be done
-            // much less frequently.
-            var offset = instance.HashOffset() % CheckInterval;
-            lastActiveCheck = Find.TickManager.TicksGame + offset;
-            lastCheckActivePawns = Find.TickManager.TicksGame + offset + 7;
+            ___lastCheckActivePawns = float.MinValue;
+            return true;
         }
 
         #endregion
