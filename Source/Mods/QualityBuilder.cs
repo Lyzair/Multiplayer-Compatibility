@@ -14,6 +14,7 @@ namespace Multiplayer.Compat
     {
         static Type designatorType;
         static FieldInfo curQualityCatField;
+        static Func<Map, int> getBestConstructorSkill;
 
         public QualityBuilder(ModContentPack mod)
         {
@@ -45,6 +46,35 @@ namespace Multiplayer.Compat
             // carrying that field (see SyncDesignator).
             MP.RegisterSyncWorker<Designator>(SyncDesignator, designatorType);
             MpCompat.RegisterLambdaMethod(designatorType, "RightClickFloatMenuOptions", MethodType.Getter, 0);
+
+            // QualityBuilderModSettings.getBestConstructionSkillCached caches the colony's best
+            // Construction skill behind a Stopwatch (refresh after 10 s of wall-clock time). The
+            // cached value decides in the FinishFrame work giver postfix
+            // (_WorkGiver_ConstructFinishFrames.isPawnGoodEnoughToBuild) whether a pawn may build
+            // a quality-designated frame and whether the current builder gets kicked off it, so
+            // peers refreshing at different ticks hand out different jobs. In MP the cache is
+            // bypassed and the value computed from the map each call (a loop over the faction's
+            // pawns); outside MP the original keeps its cache.
+            var settingsType = AccessTools.TypeByName("QualityBuilder.QualityBuilderModSettings");
+            var bestSkill = AccessTools.DeclaredMethod("QualityBuilder.QualityBuilder:getBestConstructorSkill", new[] { typeof(Map) });
+            var cached = AccessTools.DeclaredMethod(settingsType, "getBestConstructionSkillCached", new[] { typeof(Map) });
+            if (bestSkill == null || cached == null)
+            {
+                Log.Warning("MPCompat :: QualityBuilder - could not find getBestConstructorSkill/getBestConstructionSkillCached, the best-builder cache stays wall-clock driven");
+                return;
+            }
+
+            getBestConstructorSkill = AccessTools.MethodDelegate<Func<Map, int>>(bestSkill);
+            MpCompat.harmony.Patch(cached, prefix: new HarmonyMethod(typeof(QualityBuilder), nameof(PreGetBestConstructionSkillCached)));
+        }
+
+        static bool PreGetBestConstructionSkillCached(Map map, ref int __result)
+        {
+            if (!MP.IsInMultiplayer || map == null)
+                return true;
+
+            __result = getBestConstructorSkill(map);
+            return false;
         }
 
         static void SyncDesignator(SyncWorker sync, ref Designator designator)
