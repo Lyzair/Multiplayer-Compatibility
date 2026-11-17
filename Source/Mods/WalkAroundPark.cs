@@ -103,6 +103,48 @@ public class WalkAroundPark
             original,
             expectedReplacements: 1);
 
+    // The tick half of Park:Evaluation's condition is still refreshed by whoever asks first,
+    // and the interface asks too: the park's inspect string, Alert_ParkNotOperational and the
+    // gizmo label call Evaluation() every few frames. A peer looking at the park recomputes the
+    // evaluation (and may set the saved wasOperational flag) at an interface frame, the other
+    // peer at its next simulation call, so the two hold evaluations taken at different ticks -
+    // Quality then scales joy gain differently. In MP the interface only reads: the cached
+    // evaluation if there is one, otherwise a throwaway evaluation kept in an interface-only
+    // table (refreshed every 500 ticks) that the simulation never sees.
+    private static FastInvokeHandler evaluateMethod;
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, InterfaceEvaluation> interfaceEvaluations = new();
+
+    private class InterfaceEvaluation
+    {
+        public int tick;
+        public object evaluation;
+    }
+
+    [MpCompatPrefix("WalkAroundPark.Park", "Evaluation")]
+    private static bool InterfaceReadsCachedEvaluation(object __instance, bool force, object ___cachedEvaluation, ref object __result)
+    {
+        if (!MP.IsInMultiplayer || !MP.InInterface || force)
+            return true;
+
+        if (___cachedEvaluation != null)
+        {
+            __result = ___cachedEvaluation;
+            return false;
+        }
+
+        evaluateMethod ??= MethodInvoker.GetHandler(AccessTools.DeclaredMethod("WalkAroundPark.ParkEvaluator:Evaluate"));
+        var tick = Find.TickManager?.TicksGame ?? 0;
+        var entry = interfaceEvaluations.GetValue(__instance, _ => new InterfaceEvaluation { tick = int.MinValue });
+        if (entry.evaluation == null || tick > entry.tick + 500 || tick < entry.tick)
+        {
+            entry.evaluation = evaluateMethod(null, __instance, null);
+            entry.tick = tick;
+        }
+
+        __result = entry.evaluation;
+        return false;
+    }
+
     #endregion
 
     #region Gizmo closure repair
