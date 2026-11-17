@@ -20,6 +20,7 @@ Alpha Genes | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails
 Alpha Memes | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2661356814) [![url][repo]](https://github.com/juanosarg/AlphaMemes)
 Alpha Mythology | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1821617793) [![url][repo]](https://github.com/juanosarg/AlphaMythology)
 Android tiers | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1386412863) [![url][repo]](https://github.com/Atla55/Android-Tiers-Core)
+Animals are fun! (Continued) | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3245454244) 
 Animals logic | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1098354593) [![url][repo]](https://github.com/quicksilverfox/RimworldMods/tree/master/AnimalsLogic)
 Animal Tab | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=712141500) [![url][repo]](https://github.com/fluffy-mods/AnimalTab)
 Anima Obelisk | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2614248835) 
