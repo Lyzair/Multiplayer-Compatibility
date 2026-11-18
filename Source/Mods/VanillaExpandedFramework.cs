@@ -212,14 +212,89 @@ namespace Multiplayer.Compat
                 "VEF.Weapons.Verb_ShootWithSmoke:TryCastShot",
                 "VEF.Weapons.SmokeMaker:ThrowMoteDef",
                 "VEF.Weapons.SmokeMaker:ThrowFleckDef", // Possibly not needed? No ShouldSpawnMotesAt/mote saturation checks.
-                "VEF.Weapons.SmokeMaker:ThrowSmokeTrail"
+                "VEF.Weapons.SmokeMaker:ThrowSmokeTrail",
+                // Called from Verb_ShootWithFlintlockSmoke.TryCastShot (simulation), draws scale/rotation/velocity
+                // only past ShouldSpawnMotesAt (camera) - cosmetic only
+                "VEF.Weapons.SmokeMaker:ThrowFlintLockSmoke",
+                // CompTickInterval only spawns the trailing flecks, behind ShouldSpawnMotesAt (camera)
+                "VEF.Weapons.Projectile_VisualEffectComp:CompTickInterval",
             ]);
+
+            // These two run gameplay code next to a camera-gated fleck block (GaussProjectile: base.TickInterval
+            // before it, which damages; ExpandableProjectile.StopMotion: the filth roll after it), so a push/pop
+            // around the whole method would also change their rolls. Push only when the gate opens, pop when the
+            // fleck block ends (after FleckManager.CreateFleck in StopMotion, at method exit in TickInterval).
+            var gateTranspiler = new HarmonyMethod(typeof(VanillaExpandedFramework), nameof(PushRandBehindMoteGate));
+            var gatePrefix = new HarmonyMethod(typeof(VanillaExpandedFramework), nameof(PreMoteGateMethod));
+            var gateFinalizer = new HarmonyMethod(typeof(VanillaExpandedFramework), nameof(PopMoteGateRand));
+            foreach (var name in new[] { "VEF.Weapons.ExpandableProjectile:StopMotion", "VEF.Weapons.GaussProjectile:TickInterval" })
+            {
+                var method = AccessTools.DeclaredMethod(name);
+                if (method == null)
+                    Log.Error($"MPCompat :: Vanilla Expanded Framework - could not find method {name}");
+                else
+                    MpCompat.harmony.Patch(method, prefix: gatePrefix, finalizer: gateFinalizer, transpiler: gateTranspiler);
+            }
 
             MpCompat.RegisterLambdaMethod("VEF.Weapons.CompLaserCapacitor", "CompGetGizmosExtra", 1);
 
             MpCompat.harmony.Patch(AccessTools.DeclaredPropertyGetter("VEF.Weapons.ExpandableProjectile:StartingPosition"),
                 prefix: new HarmonyMethod(typeof(VanillaExpandedFramework), nameof(PreStartingPositionGetter)),
                 postfix: new HarmonyMethod(typeof(VanillaExpandedFramework), nameof(PostStartingPositionGetter)));
+        }
+
+        // Rand states pushed by an open mote gate and not yet popped
+        private static int moteGatePushes;
+
+        private static bool PushRandIfMoteGateOpen(bool open)
+        {
+            if (open)
+            {
+                Rand.PushState();
+                moteGatePushes++;
+            }
+
+            return open;
+        }
+
+        private static void PopOneMoteGateRand()
+        {
+            if (moteGatePushes <= 0)
+                return;
+            moteGatePushes--;
+            Rand.PopState();
+        }
+
+        private static void PreMoteGateMethod(out int __state) => __state = moteGatePushes;
+
+        private static void PopMoteGateRand(int __state)
+        {
+            while (moteGatePushes > __state)
+                PopOneMoteGateRand();
+        }
+
+        private static IEnumerable<CodeInstruction> PushRandBehindMoteGate(IEnumerable<CodeInstruction> instr, MethodBase baseMethod)
+        {
+            var createFleck = AccessTools.Method(typeof(FleckManager), nameof(FleckManager.CreateFleck));
+            var pushIfOpen = AccessTools.Method(typeof(VanillaExpandedFramework), nameof(PushRandIfMoteGateOpen));
+            var popOne = AccessTools.Method(typeof(VanillaExpandedFramework), nameof(PopOneMoteGateRand));
+            var gates = 0;
+
+            foreach (var ci in instr)
+            {
+                yield return ci;
+
+                if (ci.operand is MethodInfo { Name: nameof(GenView.ShouldSpawnMotesAt) } m && m.DeclaringType == typeof(GenView))
+                {
+                    yield return new CodeInstruction(OpCodes.Call, pushIfOpen);
+                    gates++;
+                }
+                else if (ci.Calls(createFleck))
+                    yield return new CodeInstruction(OpCodes.Call, popOne);
+            }
+
+            if (gates != 1)
+                Log.Warning($"MPCompat :: Vanilla Expanded Framework - expected 1 ShouldSpawnMotesAt call in {baseMethod.DeclaringType?.Name}:{baseMethod.Name}, found {gates}");
         }
 
         private static void PreStartingPositionGetter(Vector3 ___startingPosition, bool ___pawnMoved, ref (Vector3, bool)? __state)
