@@ -27,6 +27,10 @@ namespace Multiplayer.Compat
                 "AlphaBiomes.CompGasProducer:CompTick",
                 "AlphaBiomes.TarSprayer:SteamSprayerTick",
                 // AlphaBiomes.TarSprayer:ThrowAirPuffUp - only contained by above method
+                // MagmaSprayer.ThrowAirPuffUp (Building_MagmaVent.Tick -> SteamSprayerTick) draws the mote's offset,
+                // velocity and rotation only when ShouldSpawnMotesAt (camera) passes - cosmetic only. The spray
+                // timing rolls in SteamSprayerTick stay on the shared RNG; they are made on every peer.
+                "AlphaBiomes.MagmaSprayer:ThrowAirPuffUp",
                 "AlphaBiomes.GameCondition_AcidRain:DoCellSteadyEffects",
             };
 
