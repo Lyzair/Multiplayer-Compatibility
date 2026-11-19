@@ -62,6 +62,11 @@ namespace Multiplayer.Compat
                 finalizer: new HarmonyMethod(typeof(Gastronomy), nameof(PostFillTab)));
             MpCompat.harmony.Patch(AccessTools.Method(type, nameof(ITab_Register_Restaurant.SetRestaurant)),
                 prefix: new HarmonyMethod(typeof(Gastronomy), nameof(PreSetRestaurant)));
+            // Forgive a patron's debt: clicking the silver icon in DrawDebts runs a closure that sets
+            // debt.amount = 0 on the clicking peer only (sync-lint ui-write, ISSUES #298). Sync the closure;
+            // the Debt it captures is written as (restaurant, patron).
+            MP.RegisterSyncWorker<Debt>(SyncDebt, typeof(Debt));
+            MpCompat.RegisterLambdaDelegate(type, "DrawDebts", 1)[0].CancelIfAnyFieldNull();
 
             type = typeof(CompCanDineAt);
             MP.RegisterSyncMethod(type, nameof(CompCanDineAt.ToggleDining));
@@ -98,6 +103,36 @@ namespace Multiplayer.Compat
                     else
                         Log.Error($"Received out-of-range store index, received={index}, count={manager.restaurants.Count}");
                 }
+            }
+        }
+
+        private static void SyncDebt(SyncWorker sync, ref Debt debt)
+        {
+            if (sync.isWriting)
+            {
+                var target = debt;
+                var restaurant = Find.Maps
+                    .Select(map => map.GetComponent<RestaurantsManager>())
+                    .Where(manager => manager != null)
+                    .SelectMany(manager => manager.restaurants)
+                    .FirstOrDefault(r => r.Debts.AllDebts.Contains(target));
+
+                sync.Write(restaurant != null);
+                if (restaurant != null)
+                {
+                    sync.Write(restaurant);
+                    sync.Write(debt.patron);
+                }
+            }
+            else
+            {
+                if (!sync.Read<bool>())
+                    return;
+
+                var restaurant = sync.Read<RestaurantController>();
+                var patron = sync.Read<Pawn>();
+                if (restaurant != null && patron != null)
+                    debt = restaurant.Debts.GetDebt(patron);
             }
         }
 
