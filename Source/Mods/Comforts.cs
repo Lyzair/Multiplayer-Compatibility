@@ -109,6 +109,35 @@ public class Comforts
             MpCompat.harmony.Patch(refreshLevelMethod,
                 prefix: new HarmonyMethod(typeof(Comforts), nameof(DisableInMultiplayerPrefix)));
 
+        // The client-local PawnPrefs cache also carries simulation timelines: PreferenceUtility.Get re-reads VAE
+        // aspirations (extraFoods/extraJoy/extraWeapons), Rimpsyche interests and Chronicle story tags at most every
+        // 2500 ticks (extrasTick/psycheTick/storyTick), and BuildIcons stamps lastSatisfied per category
+        // (MarkSatisfied, read back through TicksSinceSatisfied by the icon states, Need_Comforts.NeedInterval's
+        // CurLevel and the PP_* thought workers). The needs tab (ShowOnNeedList/DrawOnGUI), tooltips and the editor
+        // window run both on the viewing peer between ticks, which moved that peer's refresh and satisfaction stamps
+        // (sync-lint proof ui-state). In the interface Get now answers from the cache without refreshing (a missing
+        // entry is generated - seeded, see above - and not stored) and MarkSatisfied stamps nothing. The editor's
+        // InvalidateFor after Apply/Reset/ClearShifts is skipped there too: it dropped the pawn's entry (and its
+        // stamps) on the clicking peer ahead of the synced command, whose InvalidateCachePostfix clears every peer.
+        var getMethod = AccessTools.DeclaredMethod("Comforts.PreferenceUtility:Get", [typeof(Pawn)]);
+        prefsCacheField = AccessTools.DeclaredField("Comforts.PreferenceUtility:cache");
+        generateMethod = AccessTools.DeclaredMethod("Comforts.PreferenceGenerator:Generate", [typeof(Pawn)]);
+        fromOverrideMethod = AccessTools.DeclaredMethod("Comforts.PreferenceGenerator:FromOverride");
+        overrideForMethod = AccessTools.DeclaredMethod(shiftTrackerType, "OverrideFor", [typeof(int)]);
+        var markSatisfiedMethod = AccessTools.DeclaredMethod("Comforts.PreferenceUtility:MarkSatisfied");
+        var invalidateForMethod = AccessTools.DeclaredMethod("Comforts.PreferenceUtility:InvalidateFor");
+        if (getMethod == null || prefsCacheField == null || generateMethod == null || fromOverrideMethod == null || overrideForMethod == null || markSatisfiedMethod == null || invalidateForMethod == null)
+            Log.Warning("MPCompat :: Comforts - could not find PreferenceUtility:Get/MarkSatisfied/InvalidateFor or the generator, the interface keeps refreshing the preference cache");
+        else
+        {
+            MpCompat.harmony.Patch(getMethod,
+                prefix: new HarmonyMethod(typeof(Comforts), nameof(PreGetInInterface)));
+            MpCompat.harmony.Patch(markSatisfiedMethod,
+                prefix: new HarmonyMethod(typeof(Comforts), nameof(SkipInInterface)));
+            MpCompat.harmony.Patch(invalidateForMethod,
+                prefix: new HarmonyMethod(typeof(Comforts), nameof(SkipInInterface)));
+        }
+
         #endregion
 
         #region Not patched
@@ -154,9 +183,8 @@ public class Comforts
         //
         // The postfix clears the whole cache rather than the one pawn, because that needs no
         // argument and so does not depend on the mod's parameter names, and because it is cheap
-        // and deterministic: every entry is regenerated on demand from the same seeded roll. It
-        // also runs on the issuing client, where MP's transpiler skipped the method body, which
-        // is harmless - dropping a cache twice costs nothing.
+        // and deterministic: every entry is regenerated on demand from the same seeded roll. On the
+        // issuing client's interface call (body skipped by MP) it does nothing - see the postfix.
         MpCompat.harmony.Patch(method,
             postfix: new HarmonyMethod(typeof(Comforts), nameof(InvalidateCachePostfix)));
     }
@@ -231,7 +259,42 @@ public class Comforts
 
     private static bool DisableInMultiplayerPrefix() => !MP.IsInMultiplayer;
 
-    private static void InvalidateCachePostfix() => invalidateCacheMethod.Invoke(null, Array.Empty<object>());
+    // Not on the issuing client's interface call (MP skipped the body there): the cache also holds the refresh and
+    // satisfaction stamps, so it is cleared only when the command executes, on every peer at the same tick.
+    private static void InvalidateCachePostfix()
+    {
+        if (MP.IsInMultiplayer && MP.InInterface)
+            return;
+        invalidateCacheMethod.Invoke(null, Array.Empty<object>());
+    }
+
+    private static FieldInfo prefsCacheField;
+    private static MethodInfo generateMethod;
+    private static MethodInfo fromOverrideMethod;
+    private static MethodInfo overrideForMethod;
+
+    private static bool PreGetInInterface(Pawn pawn, ref object __result)
+    {
+        if (!MP.IsInMultiplayer || !MP.InInterface)
+            return true;
+        if (pawn == null || pawn.Dead || pawn.story == null || !pawn.RaceProps.Humanlike)
+            return true;
+
+        if (prefsCacheField.GetValue(null) is System.Collections.IDictionary cache && cache.Contains(pawn.thingIDNumber))
+        {
+            __result = cache[pawn.thingIDNumber];
+            return false;
+        }
+
+        var tracker = Current.Game?.components?.FirstOrDefault(c => c.GetType() == shiftTrackerType);
+        var prefOverride = tracker == null ? null : overrideForMethod.Invoke(tracker, [pawn.thingIDNumber]);
+        __result = prefOverride != null
+            ? fromOverrideMethod.Invoke(null, [pawn, prefOverride])
+            : generateMethod.Invoke(null, [pawn]);
+        return false;
+    }
+
+    private static bool SkipInInterface() => !MP.IsInMultiplayer || !MP.InInterface;
 
     private static void SyncShiftTracker(SyncWorker sync, ref GameComponent comp)
     {
