@@ -1,5 +1,8 @@
+using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using Multiplayer.API;
 using RimWorld;
@@ -14,7 +17,7 @@ namespace Multiplayer.Compat
     // "count away" toggle / output filter / bill-link sets; WorktableRestrictionDataStorage -
     // per-worktable pawn restriction default) get mutated directly from Dialog_BillConfig UI
     // code with zero MP awareness. See Docs/mods/ImprovedWorkbenches.md for the full writeup
-    // of each entry point. Three real gaps fixed here:
+    // of each entry point. Real gaps fixed here:
     //   1. Paste bill (button in BillConfig_DoWindowContents_Patch.DrawFilters) -
     //      BillCopyPaste.DoPasteInto mirrors ExtendedBillData and registers bill links, purely
     //      client-local. Its source (_copiedBills, an un-synced per-client "clipboard", same
@@ -31,6 +34,8 @@ namespace Multiplayer.Compat
     //      nor WorktableRestrictionData has a natural SyncWorker (they're plain dictionary
     //      values, not Things/Defs) - routing the diffed value through a synced setter keyed by
     //      the owning Bill_Production/Building_WorkTable avoids needing one.
+    //   4. Custom output filter (Dialog_ThingFilter OK) - committed through a synced call carrying the bill and
+    //      the allowed ThingDefs (ISSUES #322).
     [MpCompatFor("falconne.bwm")]
     public class ImprovedWorkbenches
     {
@@ -139,6 +144,25 @@ namespace Multiplayer.Compat
             MpCompat.harmony.Patch(drawFiltersMethod,
                 prefix: new HarmonyMethod(typeof(ImprovedWorkbenches), nameof(PreDrawFilters)),
                 postfix: new HarmonyMethod(typeof(ImprovedWorkbenches), nameof(PostDrawFilters)));
+
+            // 4. Custom output filter (sync-lint ui-write, ISSUES #322) - Dialog_ThingFilter's OK button commits the
+            // edited copy into ExtendedBillData.ProductAdditionalFilter (null when empty, assigned when unset,
+            // CopyAllowancesFrom otherwise) on the clicking peer only, and the RecipeWorkerCounter.CountProducts
+            // postfix reads it in simulation ("do until X" bills). In MP the commit goes out as one synced call
+            // carrying the bill and the allowed ThingDefs.
+            var thingFilterDialogType = AccessTools.TypeByName("ImprovedWorkbenches.Dialog_ThingFilter");
+            var thingFilterDialogDraw = thingFilterDialogType == null ? null : AccessTools.DeclaredMethod(thingFilterDialogType, "DoWindowContents");
+            productFilterField = AccessTools.DeclaredField(extendedDataType, "ProductAdditionalFilter");
+            extendedDataStoreField = AccessTools.DeclaredField(storageType, "_store");
+            if (thingFilterDialogDraw == null || productFilterField == null || extendedDataStoreField == null)
+                Log.Warning("MPCompat :: ImprovedWorkbenches - could not find Dialog_ThingFilter.DoWindowContents, ExtendedBillData.ProductAdditionalFilter or ExtendedBillDataStorage._store, the custom output filter stays unsynced");
+            else
+            {
+                dialogExtendedBillField = AccessTools.FieldRefAccess<object>(thingFilterDialogType, "extendedBill");
+                MP.RegisterSyncMethod(typeof(ImprovedWorkbenches), nameof(SyncedSetOutputFilter));
+                MpCompat.harmony.Patch(thingFilterDialogDraw,
+                    transpiler: new HarmonyMethod(typeof(ImprovedWorkbenches), nameof(ReplaceOutputFilterCommit)));
+            }
         }
 
         private static object ExtendedBillDataStorageInstance => Find.World?.GetComponent(extendedBillDataStorageType);
@@ -228,6 +252,106 @@ namespace Multiplayer.Compat
         {
             var extendedData = getOrCreateExtendedDataMethod.Invoke(ExtendedBillDataStorageInstance, new object[] { bill });
             countAwayField(extendedData) = value;
+        }
+
+        // --- Custom output filter ---
+
+        private static FieldInfo productFilterField;
+        private static FieldInfo extendedDataStoreField;
+        private static AccessTools.FieldRef<object, object> dialogExtendedBillField;
+
+        private static IEnumerable<CodeInstruction> ReplaceOutputFilterCommit(IEnumerable<CodeInstruction> instr, MethodBase original)
+        {
+            var copyAllowances = AccessTools.DeclaredMethod(typeof(ThingFilter), nameof(ThingFilter.CopyAllowancesFrom));
+            var storeReplacement = AccessTools.DeclaredMethod(typeof(ImprovedWorkbenches), nameof(StoreOutputFilter));
+            var copyReplacement = AccessTools.DeclaredMethod(typeof(ImprovedWorkbenches), nameof(CopyOutputFilter));
+            int stores = 0, copies = 0;
+
+            foreach (var ci in instr)
+            {
+                if (ci.opcode == OpCodes.Stfld && ci.operand is FieldInfo field && field == productFilterField)
+                {
+                    ci.opcode = OpCodes.Call;
+                    ci.operand = storeReplacement;
+                    stores++;
+                }
+                else if (ci.Calls(copyAllowances))
+                {
+                    // target, source on the stack; pass the dialog along to reach its ExtendedBillData.
+                    yield return new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(ci).MoveBlocksFrom(ci);
+                    ci.opcode = OpCodes.Call;
+                    ci.operand = copyReplacement;
+                    copies++;
+                }
+
+                yield return ci;
+            }
+
+            if (stores != 2 || copies != 1)
+                Log.Warning($"MPCompat :: ImprovedWorkbenches - expected 2 ProductAdditionalFilter stores and 1 CopyAllowancesFrom in {original.FullDescription()}, replaced {stores} and {copies}");
+        }
+
+        // OK with nothing allowed stores null, OK on a bill without a filter stores the dialog's filter.
+        private static void StoreOutputFilter(object extendedData, ThingFilter value)
+        {
+            if (!MP.IsInMultiplayer)
+                productFilterField.SetValue(extendedData, value);
+            else
+                SendOutputFilter(extendedData, value);
+        }
+
+        // OK on a bill that already has a filter copies the dialog's filter into it.
+        private static void CopyOutputFilter(ThingFilter target, ThingFilter source, object dialog)
+        {
+            if (!MP.IsInMultiplayer)
+                target.CopyAllowancesFrom(source);
+            else
+                SendOutputFilter(dialogExtendedBillField(dialog), source);
+        }
+
+        private static void SendOutputFilter(object extendedData, ThingFilter value)
+        {
+            Bill_Production bill = null;
+            if (extendedDataStoreField.GetValue(ExtendedBillDataStorageInstance) is IDictionary store)
+            {
+                foreach (DictionaryEntry entry in store)
+                {
+                    if (ReferenceEquals(entry.Value, extendedData))
+                    {
+                        bill = entry.Key as Bill_Production;
+                        break;
+                    }
+                }
+            }
+
+            if (bill == null)
+            {
+                Log.Warning("MPCompat :: ImprovedWorkbenches - the edited output filter belongs to no stored bill, change dropped");
+                return;
+            }
+
+            SyncedSetOutputFilter(bill, value?.AllowedThingDefs.ToList() ?? new List<ThingDef>());
+        }
+
+        // Mirrors the dialog's OK branch. Only the allowed ThingDefs travel: the dialog hides HP, quality and special
+        // filters, and CountProducts reads AllowedThingDefs only.
+        private static void SyncedSetOutputFilter(Bill_Production bill, List<ThingDef> allowed)
+        {
+            var extendedData = getOrCreateExtendedDataMethod.Invoke(ExtendedBillDataStorageInstance, new object[] { bill });
+            if (allowed == null || allowed.Count == 0)
+            {
+                productFilterField.SetValue(extendedData, null);
+                return;
+            }
+
+            var filter = new ThingFilter();
+            foreach (var def in allowed)
+                filter.SetAllow(def, true);
+
+            if (productFilterField.GetValue(extendedData) is ThingFilter existing)
+                existing.CopyAllowancesFrom(filter);
+            else
+                productFilterField.SetValue(extendedData, filter);
         }
 
         private static void SyncedSetIsRestricted(Building_WorkTable workTable, bool value)
