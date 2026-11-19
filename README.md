@@ -37,6 +37,7 @@ Cleaning Area | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetai
 Clean Pathfinding 2 | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2603765747) [![url][repo]](https://github.com/Owlchemist/clean-pathfinding)
 Clutter Structures | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2008681009) [![url][repo]](https://github.com/neronix17/-O21-Clutter-Structure)
 Common Sense | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1561769193) [![url][repo]](https://github.com/catgirlfighter/RimWorld_CommonSense)
+Conditioned Entities | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3781878408)
 Corruption: Core | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2547885439) [![url][repo]](https://github.com/Ogliss/Corruption.Core)
 Corruption: Psykers | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2547886449) [![url][repo]](https://github.com/Ogliss/Corruption.Psykers)
 Corruption: Worship | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2555397551) [![url][repo]](https://github.com/Ogliss/Corruption.Worship)
