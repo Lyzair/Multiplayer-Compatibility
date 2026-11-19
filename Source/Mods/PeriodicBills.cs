@@ -76,6 +76,74 @@ public class PeriodicBills
         WatchAround("PeriodicBills.Patch_BillConfigUI:Postfix", nameof(PreDialog));
         WatchAround("PeriodicBills.NiceBillsPatch:PlusPrefix", nameof(PreNiceBillsButton));
         WatchAround("PeriodicBills.NiceBillsPatch:MinusPrefix", nameof(PreNiceBillsButton));
+
+        // Patch_ShouldDoNow.Prefix starts the next cycle (producedThisCycle = 0) when it finds the interval
+        // over. The interface asks ShouldDoNow too (golem gizmos, bill drawing), so the drawing peer started
+        // the cycle on its own; a unit finished before the simulation's own reset then counted from 0 there
+        // and from the full amount elsewhere. In the interface it answers without writing.
+        tryGetData = MethodInvoker.GetHandler(AccessTools.Method(componentType, "TryGetData"));
+        amountPerCycleField = AccessTools.FieldRefAccess<int>(dataType, "amountPerCycle");
+        intervalDaysField = AccessTools.FieldRefAccess<int>(dataType, "intervalDays");
+        producedThisCycleField = AccessTools.FieldRefAccess<int>(dataType, "producedThisCycle");
+        lastCycleCompletedTickField = AccessTools.FieldRefAccess<int>(dataType, "lastCycleCompletedTick");
+        MpCompat.harmony.Patch(AccessTools.Method("PeriodicBills.Patch_ShouldDoNow:Prefix"),
+            prefix: new HarmonyMethod(typeof(PeriodicBills), nameof(ReadOnlyShouldDoNowInInterface)));
+
+        // GetOrCreateData stores a new entry in the saved billData; the bill config dialog (and the watch above)
+        // ask for it every frame, so the drawing peer added entries the others made later (dictionary and save
+        // order). In the interface a missing entry is handed out as a detached default: the sync fields watched
+        // on it revert locally and apply through the worker, which resolves the real entry on every peer.
+        dataTypeForDefault = dataType;
+        MpCompat.harmony.Patch(AccessTools.Method(componentType, "GetOrCreateData"),
+            prefix: new HarmonyMethod(typeof(PeriodicBills), nameof(NoInsertInInterface)));
+    }
+
+    private static System.Type dataTypeForDefault;
+
+    private static bool NoInsertInInterface(object __instance, Bill bill, ref object __result)
+    {
+        if (!MP.InInterface || bill == null)
+            return true;
+
+        __result = tryGetData(__instance, bill) ?? System.Activator.CreateInstance(dataTypeForDefault);
+        return false;
+    }
+
+    private static FastInvokeHandler tryGetData;
+    private static AccessTools.FieldRef<object, int> amountPerCycleField;
+    private static AccessTools.FieldRef<object, int> intervalDaysField;
+    private static AccessTools.FieldRef<object, int> producedThisCycleField;
+    private static AccessTools.FieldRef<object, int> lastCycleCompletedTickField;
+
+    // Prefix on Patch_ShouldDoNow.Prefix(Bill_Production __instance, ref bool __result): __0 is the bill,
+    // __1 the ShouldDoNow result, __result the mod prefix's own return (true = let vanilla run).
+    private static bool ReadOnlyShouldDoNowInInterface(Bill_Production __0, ref bool __1, ref bool __result)
+    {
+        if (!MP.InInterface || __0 == null || __0.repeatMode?.defName != "PB_Periodic")
+            return true;
+
+        __result = false;
+        __1 = false;
+        if (__0.suspended)
+            return false;
+
+        var component = componentCurrentGetter.Invoke(null, null);
+        if (component == null)
+            return false;
+
+        var data = tryGetData(component, __0);
+        if (data == null)
+        {
+            // GetOrCreateData would create one with amountPerCycle 1 and producedThisCycle 0.
+            __1 = true;
+            return false;
+        }
+
+        var last = lastCycleCompletedTickField(data);
+        __1 = producedThisCycleField(data) < amountPerCycleField(data)
+              || last < 0
+              || GenTicks.TicksGame >= last + intervalDaysField(data) * 60000;
+        return false;
     }
 
     private static void WatchAround(string method, string prefixName)
