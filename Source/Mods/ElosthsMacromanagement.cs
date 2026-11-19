@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
 using Multiplayer.API;
+using RimWorld;
 using Verse;
 
 namespace Multiplayer.Compat;
@@ -134,6 +135,8 @@ public class ElosthsMacromanagement
             }
 
             PatchSpecOrder(guiExecuteContextMethod, nameof(PreGuiExecuteContext));
+
+            PatchRitualDialogs(unavailableSubMods);
         });
 
         void PatchSpecOrder(MethodBase method, string prefixName)
@@ -141,6 +144,54 @@ public class ElosthsMacromanagement
             if (method != null)
                 MpCompat.harmony.Patch(method, prefix: new HarmonyMethod(self, prefixName));
         }
+    }
+
+    // UseMoralGuideAbilities (conversion ritual) and BeginTribalGathering start their ritual from the task tick by
+    // building the vanilla Dialog_BeginRitual, adding it to the window stack (PostOpen fills the role assignments),
+    // reading its predicted quality and pressing accept. In MP, Multiplayer's WindowStack.Add prefix turns a ritual
+    // dialog added in simulation into a map RitualSession and does not open it, and its PostOpen prefix skips PostOpen
+    // outside commands: the assignments stayed empty, the ritual never started, and the leftover session made every
+    // other ritual on that map fail with "another ritual in progress". In MP simulation the dialog is not added;
+    // PostOpen's assignment fill runs directly, the same on every peer.
+    private static void PatchRitualDialogs(HashSet<string> unavailableSubMods)
+    {
+        foreach (var typeName in new[]
+                 {
+                     "Elosth.Macromanagement.UseMoralGuideAbilities.Task",
+                     "Elosth.Macromanagement.BeginTribalGathering.Task",
+                 })
+        {
+            var type = AccessTools.TypeByName(typeName);
+            if (type == null || unavailableSubMods.Contains(type.Namespace))
+                continue;
+
+            var startRitual = AccessTools.GetDeclaredMethods(type).FirstOrDefault(m => m.Name.Contains("g__StartRitual"));
+            if (startRitual == null)
+                Log.Warning($"MPCompat :: Elosth's Macromanagement - could not find {typeName}'s StartRitual, its automatic ritual stays a stuck MP ritual session");
+            else
+                MpCompat.harmony.Patch(startRitual, transpiler: new HarmonyMethod(typeof(ElosthsMacromanagement), nameof(ReplaceRitualWindowAdd)));
+        }
+    }
+
+    private static IEnumerable<CodeInstruction> ReplaceRitualWindowAdd(IEnumerable<CodeInstruction> instr)
+        => instr.ReplaceMethod(
+            AccessTools.DeclaredMethod(typeof(WindowStack), nameof(WindowStack.Add)),
+            AccessTools.DeclaredMethod(typeof(ElosthsMacromanagement), nameof(AddRitualDialog)),
+            expectedReplacements: 1);
+
+    private static void AddRitualDialog(WindowStack windowStack, Window window)
+    {
+        if (!MP.IsInMultiplayer || MP.InInterface || window is not Dialog_BeginRitual dialog)
+        {
+            windowStack.Add(window);
+            return;
+        }
+
+        dialog.assignments.FillPawns(dialog.filter, dialog.target);
+        if (dialog.outcome == null || dialog.ritual?.outcomeEffect == null)
+            return;
+        foreach (var comp in dialog.outcome.comps)
+            comp.Notify_AssignmentsChanged(dialog.assignments, dialog.ritual.outcomeEffect.DataForComp(comp));
     }
 
     private static HashSet<string> UnavailableSubModNamespaces()
