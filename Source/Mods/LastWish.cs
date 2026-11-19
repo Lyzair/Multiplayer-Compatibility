@@ -1,6 +1,7 @@
 using System;
 using HarmonyLib;
 using Multiplayer.API;
+using RimWorld;
 using Verse;
 
 namespace Multiplayer.Compat;
@@ -109,33 +110,55 @@ public class LastWish
 
     #region Precept creation
 
-    // EnsurePrecepts walks every ideoligion and adds the mod's ritual precept to any that lacks it.
-    // It is called once from the game component's FinalizeInit, which happens on every client during
-    // load and is therefore consistent - but it is called a second time from OpenCeremonyWindow,
-    // which is the "grant the wish" option on the letter. For an ideoligion that appeared after the
-    // game was loaded that second call is the one that does the work, and it does it on the clicking
-    // client alone: PreceptMaker.MakePrecept takes an id from Find.UniqueIDsManager and names the
-    // ritual off Rand, so it desyncs the id counter and the world RNG on top of leaving the other
-    // clients without the precept.
-    //
-    // Blocking the interface-side call rather than syncing it keeps the load-time pass - the only
-    // one that is guaranteed to run identically everywhere - and costs nothing but a delay: a
-    // brand-new ideoligion gets the precept on the next load, and until then the letter's grant
-    // option reports the ritual as unavailable instead of silently diverging the save.
+    // EnsurePrecepts walks every ideoligion and adds the mod's ritual precept to any that lacks it
+    // (PreceptMaker.MakePrecept takes a precept id from Find.UniqueIDsManager and names the ritual off
+    // Rand). It runs from the game component's FinalizeInit and from OpenCeremonyWindow, the letter's
+    // "grant the wish" option. Neither is consistent in MP:
+    // - the letter option runs while the letter is drawn, on the clicking client alone;
+    // - FinalizeInit runs on a joining client, but the host does not reload for a join. An
+    //   ideoligion created after the host's own load (a newly generated faction) lacks the precept
+    //   on the host and gets one, with an id, on the joining client only (sync-lint load-counter).
+    // In MP both calls are skipped and the pass runs from LastWishGameComponent.GameComponentTick
+    // once per in-game hour instead - simulation, every peer, same tick. A brand-new ideoligion gets
+    // the precept within the hour; until then the letter reports the ritual as unavailable.
+    private static bool tickPass;
+
     private static void BlockInterfacePreceptCreation()
     {
         var method = AccessTools.DeclaredMethod(gameComponentType, "EnsurePrecepts");
-        if (method == null)
+        var tick = AccessTools.DeclaredMethod(gameComponentType, "GameComponentTick");
+        if (method == null || tick == null)
         {
-            Log.Warning("MPCompat :: Last Wish - could not find method LastWish.LastWishGameComponent:EnsurePrecepts, skipping");
+            Log.Warning("MPCompat :: Last Wish - could not find LastWish.LastWishGameComponent:EnsurePrecepts or :GameComponentTick, skipping");
             return;
         }
 
         MpCompat.harmony.Patch(method,
-            prefix: new HarmonyMethod(typeof(LastWish), nameof(CancelPreceptCreationInInterface)));
+            prefix: new HarmonyMethod(typeof(LastWish), nameof(CancelPreceptCreationOutsideTick)));
+        MpCompat.harmony.Patch(tick,
+            postfix: new HarmonyMethod(typeof(LastWish), nameof(PostGameComponentTick)));
     }
 
-    private static bool CancelPreceptCreationInInterface() => !MP.IsInMultiplayer || !MP.InInterface;
+    private static bool CancelPreceptCreationOutsideTick() => !MP.IsInMultiplayer || tickPass;
+
+    private static void PostGameComponentTick(GameComponent __instance)
+    {
+        if (!MP.IsInMultiplayer || MP.InInterface || Find.TickManager.TicksGame % GenDate.TicksPerHour != 0)
+            return;
+
+        tickPass = true;
+        try
+        {
+            ensurePreceptsMethod ??= MethodInvoker.GetHandler(AccessTools.DeclaredMethod(gameComponentType, "EnsurePrecepts"));
+            ensurePreceptsMethod(__instance);
+        }
+        finally
+        {
+            tickPass = false;
+        }
+    }
+
+    private static FastInvokeHandler ensurePreceptsMethod;
 
     #endregion
 
