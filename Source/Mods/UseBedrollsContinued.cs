@@ -30,6 +30,23 @@ namespace Multiplayer.Compat
             }
 
             MpCompat.RegisterLambdaDelegate(type, "Postfix", 0);
+
+            // The bed owner gizmos' right-click "Cancel" (sync-lint 0.8.24 r2 ui-cache HomeBedComp.Remove, ui-write
+            // PlacedBedsMapComponent.placedBeds): TempBedGizmo's delegate drops the traveler's remembered home bed
+            // (HomeBedComp.homeBeds/bedOwners) and unclaims his bed, TravelerBedGizmo's removes the carried bedroll from
+            // the map's placedBeds - both from the clicking peer's float menu only. Each Postfix creates one closure
+            // (traveler / bed + owner): ordinal 0.
+            var tempBedGizmo = AccessTools.TypeByName("UseBedrolls.TempBedGizmo");
+            if (tempBedGizmo == null)
+                Log.Warning("MPCompat :: UseBedrollsContinued - could not find type UseBedrolls.TempBedGizmo, its Cancel stays unsynced");
+            else
+                MpCompat.RegisterLambdaDelegate(tempBedGizmo, "Postfix", 0);
+
+            var travelerBedGizmo = AccessTools.TypeByName("UseBedrolls.TravelerBedGizmo");
+            if (travelerBedGizmo == null)
+                Log.Warning("MPCompat :: UseBedrollsContinued - could not find type UseBedrolls.TravelerBedGizmo, its Cancel stays unsynced");
+            else
+                MpCompat.RegisterLambdaDelegate(travelerBedGizmo, "Postfix", 0);
         }
     }
 }
