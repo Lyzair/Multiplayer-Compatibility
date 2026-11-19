@@ -64,6 +64,58 @@ namespace Multiplayer.Compat
             }
 
             InitAutoCrafter();
+            InitSkinColours();
+        }
+
+        // Comp_Automaton.skinFirst/skinSecond (saved) are rolled lazily by the automaton render nodes'
+        // GraphicFor on the first draw (PawnRenderNode_Automaton{Head,Body,AnimalBody}: GetSkinColor is
+        // skinColorPairs.RandomElementByWeight, then resolved = true). That draw is the interface of whichever
+        // peer renders the pawn first, so every peer rolled its own colours from its own interface Rand (sync-lint
+        // proof ui-state). In MP the roll is seeded by the pawn's id inside its own Rand state, so every peer gets
+        // the same colours whichever side draws first.
+        // The recolour gizmo's Popup_ColourPicker applies its colour through Comp_RecolourablePawn.SetSkinColor on
+        // the clicking peer only; it is a synced call now (Color has a sync worker).
+        private static void InitSkinColours()
+        {
+            foreach (var typeName in new[]
+                     {
+                         "Asimov.PawnRenderNode_AutomatonHead",
+                         "Asimov.PawnRenderNode_AutomatonBody",
+                         "Asimov.PawnRenderNode_AutomatonAnimalBody",
+                     })
+            {
+                var method = AccessTools.DeclaredMethod(AccessTools.TypeByName(typeName), "GraphicFor", [typeof(Pawn)]);
+                if (method == null)
+                {
+                    Log.Warning($"MPCompat :: Asimov - could not find {typeName}:GraphicFor, automaton skin colours are rolled per peer");
+                    continue;
+                }
+
+                MpCompat.harmony.Patch(method,
+                    prefix: new HarmonyMethod(typeof(Asimov), nameof(PreGraphicFor)),
+                    finalizer: new HarmonyMethod(typeof(Asimov), nameof(FinalizeGraphicFor)));
+            }
+
+            var setSkinColor = AccessTools.DeclaredMethod("Asimov.Comp_RecolourablePawn:SetSkinColor");
+            if (setSkinColor == null)
+                Log.Warning("MPCompat :: Asimov - could not find Comp_RecolourablePawn:SetSkinColor, recolouring an automaton is not synced");
+            else
+                MP.RegisterSyncMethod(setSkinColor);
+        }
+
+        private static void PreGraphicFor(Pawn pawn, ref bool __state)
+        {
+            __state = false;
+            if (!MP.IsInMultiplayer || pawn == null)
+                return;
+            Rand.PushState(Gen.HashCombineInt(pawn.thingIDNumber, 0x4153494D));
+            __state = true;
+        }
+
+        private static void FinalizeGraphicFor(bool __state)
+        {
+            if (__state)
+                Rand.PopState();
         }
 
         private static void InitAutoCrafter()
