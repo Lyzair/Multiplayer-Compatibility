@@ -7,6 +7,7 @@ using System.Reflection.Emit;
 using HarmonyLib;
 using Multiplayer.API;
 using Verse;
+using Verse.Sound;
 
 namespace Multiplayer.Compat;
 
@@ -65,8 +66,9 @@ public class CharacterDevelopment
         else
             MP.RegisterSyncMethod(generateBubbles);
 
-        // The remaining bubble generation runs from window code that stays client-local (see the
-        // "Not patched" region), so the values it produces cannot be made to agree. What must not
+        // The bestow replacement bubble runs inside the synced bestow command (see "Bestow reward");
+        // the characters tab's PreOpen cleanup stays client-local (see the "Not patched" region), so
+        // the values it produces cannot be made to agree. What must not
         // happen is those rolls advancing the RNG the rest of the simulation is using, which is what
         // push/pop prevents. GenerateNodeForRarity is the one that actually rolls (TryRandomElement,
         // RandomElement and two Rand.Range calls for the bubble position); GenerateSingleRewardBubble
@@ -83,6 +85,7 @@ public class CharacterDevelopment
         SetUpWantReroll(utilityType);
         SetUpQuirkRemoval();
         SetUpWantListEdits();
+        SetUpBestowReward(utilityType, addQuirk, generateBubbles);
     }
 
     #endregion
@@ -396,16 +399,178 @@ public class CharacterDevelopment
 
     #endregion
 
+    #region Bestow reward
+
+    // Dialog_BestowReward.DoWindowContents handles the recipient row click inline (sync-lint ui-write, ISSUES #301):
+    // it spends a reward point (PawnWantsData.rewardPoints with pawnSpecificRewardPoints, else State.rewardPoints),
+    // calls AddQuirk, and then either rerolls the whole board (GenerateGlobalRewardBubbles) or removes the claimed
+    // node and adds one GenerateSingleRewardBubble. Only AddQuirk and the full reroll were synced, so the points and
+    // the offered board diverged on the clicking peer. A transpiler hooks the row's ButtonInvisible result: in MP the
+    // click is sent as (recipient, node index, def/item defName, target pawn id) and the local run is skipped; every
+    // peer then replays the whole transaction against the node it finds at that index, if it is still the same one.
+    // The replacement bubble's rolls run inside the command (push/pop around GenerateSingleRewardBubble keeps the
+    // world RNG untouched and starts from the same state on every peer), so the new board agrees.
+    private static AccessTools.FieldRef<object, object> bestowDialogNode;
+    private static FieldInfo stateRewardPointsField;
+    private static FieldInfo stateRewardNodesField;
+    private static FieldInfo modSettingsField;
+    private static FieldInfo settingsPawnSpecificField;
+    private static FieldInfo settingsRerollField;
+    private static FieldInfo dataRewardPointsField;
+    private static FieldInfo nodeDefField;
+    private static FieldInfo nodeItemField;
+    private static FieldInfo nodePawnTargetField;
+    private static MethodInfo addQuirkMethod;
+    private static MethodInfo generateGlobalBubblesMethod;
+    private static MethodInfo generateSingleBubbleMethod;
+    private static Type charactersTabType;
+    private static MethodInfo initPhysicsMethod;
+
+    private static void SetUpBestowReward(Type utilityType, MethodInfo addQuirk, MethodInfo generateBubbles)
+    {
+        var dialogType = AccessTools.TypeByName("WantsAndQuirks.Dialog_BestowReward");
+        var stateType = AccessTools.TypeByName("WantsAndQuirks.State");
+        var modType = AccessTools.TypeByName("WantsAndQuirks.WantsAndQuirksMod");
+        var settingsType = AccessTools.TypeByName("WantsAndQuirks.WantsAndQuirksSettings");
+        var dataType = AccessTools.TypeByName("WantsAndQuirks.PawnWantsData");
+        var nodeType = AccessTools.TypeByName("WantsAndQuirks.RewardNode");
+        charactersTabType = AccessTools.TypeByName("WantsAndQuirks.MainTabWindow_Characters");
+
+        var doWindowContents = dialogType == null ? null : AccessTools.DeclaredMethod(dialogType, nameof(Window.DoWindowContents));
+        stateRewardPointsField = stateType == null ? null : AccessTools.DeclaredField(stateType, "rewardPoints");
+        stateRewardNodesField = stateType == null ? null : AccessTools.DeclaredField(stateType, "rewardNodes");
+        modSettingsField = modType == null ? null : AccessTools.DeclaredField(modType, "settings");
+        settingsPawnSpecificField = settingsType == null ? null : AccessTools.DeclaredField(settingsType, "pawnSpecificRewardPoints");
+        settingsRerollField = settingsType == null ? null : AccessTools.DeclaredField(settingsType, "rerollBubblesOnSelection");
+        dataRewardPointsField = dataType == null ? null : AccessTools.DeclaredField(dataType, "rewardPoints");
+        nodeDefField = nodeType == null ? null : AccessTools.DeclaredField(nodeType, "def");
+        nodeItemField = nodeType == null ? null : AccessTools.DeclaredField(nodeType, "item");
+        nodePawnTargetField = nodeType == null ? null : AccessTools.DeclaredField(nodeType, "pawnTarget");
+        generateSingleBubbleMethod = AccessTools.DeclaredMethod(utilityType, "GenerateSingleRewardBubble");
+        initPhysicsMethod = charactersTabType == null ? null : AccessTools.DeclaredMethod(charactersTabType, "InitPhysics");
+        addQuirkMethod = addQuirk;
+        generateGlobalBubblesMethod = generateBubbles;
+
+        if (doWindowContents == null || AccessTools.DeclaredField(dialogType, "node") == null || stateRewardPointsField == null ||
+            stateRewardNodesField == null || modSettingsField == null || settingsPawnSpecificField == null || settingsRerollField == null ||
+            dataRewardPointsField == null || nodeDefField == null || nodeItemField == null || nodePawnTargetField == null ||
+            addQuirk == null || generateBubbles == null || generateSingleBubbleMethod == null || getWantsDataMethod == null)
+        {
+            Log.Warning("MPCompat :: Character Development - could not set up the bestow reward patch, bestowing a reward will desync reward points and the reward board");
+            return;
+        }
+
+        bestowDialogNode = AccessTools.FieldRefAccess<object>(dialogType, "node");
+        MP.RegisterSyncMethod(typeof(CharacterDevelopment), nameof(SyncedBestowReward));
+        MpCompat.harmony.Patch(doWindowContents,
+            transpiler: new HarmonyMethod(typeof(CharacterDevelopment), nameof(InterceptBestowRowClick)));
+    }
+
+    private static IEnumerable<CodeInstruction> InterceptBestowRowClick(IEnumerable<CodeInstruction> instr, MethodBase original)
+    {
+        var buttonInvisible = AccessTools.DeclaredMethod(typeof(Widgets), nameof(Widgets.ButtonInvisible));
+        var replacement = AccessTools.DeclaredMethod(typeof(CharacterDevelopment), nameof(BestowRowClicked));
+        object pawnLocal = null;
+        var patched = 0;
+
+        foreach (var ci in instr)
+        {
+            yield return ci;
+
+            // The foreach variable: the first Pawn local stored in the method (List<Pawn>.Enumerator.Current).
+            if (pawnLocal == null && (ci.opcode == OpCodes.Stloc || ci.opcode == OpCodes.Stloc_S) &&
+                ci.operand is LocalBuilder { LocalType: var lt } && lt == typeof(Pawn))
+                pawnLocal = ci.operand;
+
+            if (pawnLocal != null && patched == 0 && ci.Calls(buttonInvisible))
+            {
+                yield return new CodeInstruction(OpCodes.Ldarg_0);
+                yield return new CodeInstruction(OpCodes.Ldloc, pawnLocal);
+                yield return new CodeInstruction(OpCodes.Call, replacement);
+                patched++;
+            }
+        }
+
+        if (patched != 1)
+            Log.Warning($"MPCompat :: Character Development - could not hook the recipient row click in {original.FullDescription()}, bestowing a reward will desync");
+    }
+
+    private static bool BestowRowClicked(bool clicked, Window dialog, Pawn recipient)
+    {
+        if (!clicked || !MP.IsInMultiplayer || MP.IsExecutingSyncCommand || recipient == null)
+            return clicked;
+
+        var node = bestowDialogNode(dialog);
+        if (node == null || stateRewardNodesField.GetValue(null) is not IList nodes)
+            return clicked;
+
+        var index = nodes.IndexOf(node);
+        if (index < 0)
+            return clicked;
+
+        SyncedBestowReward(recipient, index, (nodeDefField.GetValue(node) as Def)?.defName,
+            (nodeItemField.GetValue(node) as Def)?.defName, (nodePawnTargetField.GetValue(node) as Pawn)?.thingIDNumber ?? -1);
+        RimWorld.SoundDefOf.Quest_Succeded.PlayOneShotOnCamera();
+        dialog.Close();
+        return false;
+    }
+
+    private static void SyncedBestowReward(Pawn recipient, int index, string defName, string itemDefName, int targetId)
+    {
+        if (recipient == null || stateRewardNodesField.GetValue(null) is not IList nodes || index < 0 || index >= nodes.Count)
+            return;
+
+        var node = nodes[index];
+        var def = node == null ? null : nodeDefField.GetValue(node) as Def;
+        var item = node == null ? null : nodeItemField.GetValue(node) as Def;
+        var target = node == null ? null : nodePawnTargetField.GetValue(node) as Pawn;
+        if (def == null || def.defName != defName || item?.defName != itemDefName || (target?.thingIDNumber ?? -1) != targetId)
+            return;
+
+        // Same transaction as the dialog's row click.
+        var settings = modSettingsField.GetValue(null);
+        if ((bool)settingsPawnSpecificField.GetValue(settings))
+        {
+            var data = getWantsDataMethod.Invoke(null, new object[] { recipient });
+            if (data != null && (int)dataRewardPointsField.GetValue(data) is var points and > 0)
+                dataRewardPointsField.SetValue(data, points - 1);
+        }
+        else
+        {
+            stateRewardPointsField.SetValue(null, Math.Max((int)stateRewardPointsField.GetValue(null) - 1, 0));
+        }
+
+        addQuirkMethod.Invoke(null, new object[] { recipient, def, item, target });
+
+        if ((bool)settingsRerollField.GetValue(settings))
+        {
+            generateGlobalBubblesMethod.Invoke(null, null);
+        }
+        else if (stateRewardNodesField.GetValue(null) is IList current)
+        {
+            current.Remove(node);
+            var replacement = generateSingleBubbleMethod.Invoke(null, new object[] { current });
+            if (replacement != null)
+                current.Add(replacement);
+        }
+
+        // The open characters tab caches bubble draw state; the dialog's own caller re-inits it after a claim.
+        if (initPhysicsMethod != null)
+        {
+            foreach (var window in Find.WindowStack.Windows)
+            {
+                if (charactersTabType.IsInstanceOfType(window))
+                    initPhysicsMethod.Invoke(window, null);
+            }
+        }
+    }
+
+    #endregion
+
     #region Not patched
 
-    // Dialog_BestowReward: the recipient row's transaction is written inline in DoWindowContents
-    // rather than in a method of its own, so only the AddQuirk call inside it can be intercepted.
-    // The reward point spend around it (State.rewardPoints, or PawnWantsData.rewardPoints with
-    // pawnSpecificRewardPoints enabled) and the single-bubble replacement that follows it
-    // (State.rewardNodes.Remove plus GenerateSingleRewardBubble, the default path when
-    // rerollBubblesOnSelection is off) therefore stay on the clicking client. The quirk itself -
-    // the part that changes a pawn - is replicated; the counters and the board on offer can drift
-    // apart until a reload. Making those agree needs an entry point in the mod, not a patch here.
+    // Dialog_BestowReward's recipient row click (reward point spend, AddQuirk, bubble replacement) is synced
+    // above as one bestow command.
     //
     // ITab_Pawn_WantsAndQuirks's inline edits (want dismiss, want reorder, quirk removal) are synced above.
     //
