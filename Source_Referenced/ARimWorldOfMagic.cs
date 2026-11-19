@@ -161,6 +161,13 @@ public class ARimWorldOfMagic
             // Assign pawn as a golem's master
             MP.RegisterSyncDelegateLambda(typeof(GolemUtility), nameof(GolemUtility.MasterButton), 1);
 
+            // Golem float-menu attacks (GolemMenu_Patch): the option's action wrote CompGolem.threatTarget (melee) or
+            // TMPawnGolem.activeVerb + threatTarget (ranged, CreateRangedJob) on the clicking peer and only synced
+            // the job through TryTakeOrderedJob; JobDriver_GolemAttackStatic reads activeVerb on every peer and the
+            // golem job givers read threatTarget. Send the whole action (golem, target, picked verb).
+            MP.RegisterSyncDelegateLambda(typeof(TM_GolemUtility), nameof(TM_GolemUtility.GetGolemMeleeAttackAction), 0);
+            MP.RegisterSyncDelegateLambda(typeof(TM_GolemUtility), nameof(TM_GolemUtility.GetGolemRangedAttackAction), 0);
+
             // Golem Pawn table
             MP.RegisterSyncMethod(typeof(PawnColumnWorker_GolemActive), nameof(PawnColumnWorker_GolemActive.SetValue))
                 .CancelIfAnyArgNull()
@@ -180,6 +187,7 @@ public class ARimWorldOfMagic
     {
         MpCompatPatchLoader.LoadPatch<ARimWorldOfMagic>();
         PatchSaveGameToFile();
+        PatchRestrictionCache();
 
         #region RNG
 
@@ -269,6 +277,54 @@ public class ARimWorldOfMagic
         }
 
         #endregion
+    }
+
+    #endregion
+
+    #region Equipment restriction cache
+
+    // TMAbilityDef.IsRestrictedByEquipment keeps one answer per ability def (not per pawn) for ~60 ticks, its expiry
+    // drawn with Rand.Range(59, 61). The gizmo/targeter check (MagicAbility/MightAbility.CanCastPowerCheck) refreshes
+    // it from the interface every frame on the looking peer, while autocast (TM_Calc.HasResourcesForAbility) reads it
+    // in simulation: that peer's simulation got another pawn's cached answer, another expiry tick and skipped a Rand
+    // draw the other peers made. Interface calls keep their answer but leave the cache as it was.
+    private static AccessTools.FieldRef<TMAbilityDef, bool> restrictionCacheField;
+    private static AccessTools.FieldRef<TMAbilityDef, int> restrictionNextTickField;
+
+    private static void PatchRestrictionCache()
+    {
+        var method = AccessTools.DeclaredMethod(typeof(TMAbilityDef), nameof(TMAbilityDef.IsRestrictedByEquipment));
+        var cache = AccessTools.DeclaredField(typeof(TMAbilityDef), "cacheRestriction");
+        var nextTick = AccessTools.DeclaredField(typeof(TMAbilityDef), "nextRestrictionCheckTick");
+        if (method == null || cache == null || nextTick == null)
+        {
+            Log.Warning("MPCompat :: RWoM - could not find TMAbilityDef.IsRestrictedByEquipment/cacheRestriction/nextRestrictionCheckTick, the interface can refresh the equipment restriction cache");
+            return;
+        }
+
+        restrictionCacheField = AccessTools.FieldRefAccess<TMAbilityDef, bool>(cache);
+        restrictionNextTickField = AccessTools.FieldRefAccess<TMAbilityDef, int>(nextTick);
+        MpCompat.harmony.Patch(method,
+            prefix: new HarmonyMethod(typeof(ARimWorldOfMagic), nameof(PreIsRestrictedByEquipment)),
+            finalizer: new HarmonyMethod(typeof(ARimWorldOfMagic), nameof(FinalizeIsRestrictedByEquipment)));
+    }
+
+    private static void PreIsRestrictedByEquipment(TMAbilityDef __instance, out (bool cache, int nextTick)? __state)
+    {
+        __state = null;
+        if (MP.IsInMultiplayer && MP.InInterface)
+            __state = (restrictionCacheField(__instance), restrictionNextTickField(__instance));
+    }
+
+    private static Exception FinalizeIsRestrictedByEquipment(Exception __exception, TMAbilityDef __instance, (bool cache, int nextTick)? __state)
+    {
+        if (__state is { } state)
+        {
+            restrictionCacheField(__instance) = state.cache;
+            restrictionNextTickField(__instance) = state.nextTick;
+        }
+
+        return __exception;
     }
 
     #endregion
