@@ -17,17 +17,20 @@ public class HelpMeBuild
 {
     public HelpMeBuild(ModContentPack mod)
     {
+        // MapSelected: MakeBills creates a bill, and Better Workbench Management's MakeNewBill postfix
+        // copies the pawn restriction of Find.Selector.SingleSelectedThing (a restricted worktable)
+        // onto it - without the issuer's selection each peer read its own (sync-lint sim-input).
         // Both Postfix methods build exactly one Command_Action; each compiles to its own single
         // closure (<>c__DisplayClass capturing __instance) with one lambda inside - ordinal 0.
         var blueprintType = AccessTools.TypeByName("HelpMeBuild.GizmoPatchBlueprint");
         if (blueprintType != null)
-            MpCompat.RegisterLambdaDelegate(blueprintType, "Postfix", 0);
+            MpCompat.RegisterLambdaDelegate(blueprintType, "Postfix", 0)[0].SetContext(SyncContext.MapSelected);
         else
             Log.Warning("MPCompat :: Help me build - could not find GizmoPatchBlueprint, skipping");
 
         var buildingType = AccessTools.TypeByName("HelpMeBuild.GizmoPatchBuilding");
         if (buildingType != null)
-            MpCompat.RegisterLambdaDelegate(buildingType, "Postfix", 0);
+            MpCompat.RegisterLambdaDelegate(buildingType, "Postfix", 0)[0].SetContext(SyncContext.MapSelected);
         else
             Log.Warning("MPCompat :: Help me build - could not find GizmoPatchBuilding, skipping");
     }
