@@ -33,6 +33,7 @@ namespace Multiplayer.Compat
                 (PatchPsycasterHediff, "Skill point usage", true),
                 (PatchMotesAndFlecks, "Motes and flecks", true),
                 (PatchITab, "Psychic abilities tab transpiler (psysets)", true),
+                (PatchInterfaceFilledCaches, "Chunkskip, nearby foci and wealth caches", true),
             ];
 
             foreach (var (patchMethod, componentName, latePatch) in patches)
@@ -486,6 +487,135 @@ namespace Multiplayer.Compat
                     break;
                 }
             }
+        }
+
+        #endregion
+
+        #region Interface-filled caches
+
+        // Ability_Chunkskip.foundChunksCache (target -> chunks, never cleared)
+        private static AccessTools.FieldRef<object, IDictionary> chunkskipFoundChunksCacheField;
+        // StatPart_NearbyFoci.AllFociNearby
+        private static Func<Thing, Pawn, List<(Thing, float)>> allFociNearbyMethod;
+        // GenRadialCached and NearbyFocusBoostCachingUtility static dictionaries
+        private static FieldInfo[] staticCacheFields;
+
+        // Several VPE caches are filled by whatever asks first - a targeting highlight, a stat explanation or a
+        // selection overlay on one peer only - and are then read by simulation (Chunkskip's Cast, psyfocus gain and
+        // meditation focus strength). In MP the interface computes its own uncached values and never stores, and
+        // simulation recomputes Chunkskip's chunks instead of using what the interface cached while hovering.
+        // The static caches are also cleared whenever the game is unloaded, which MP does on both sides when it
+        // creates a join point, so a joining client and the host start from the same (empty) caches.
+        private static void PatchInterfaceFilledCaches()
+        {
+            var type = AccessTools.TypeByName("VanillaPsycastsExpanded.Skipmaster.Ability_Chunkskip");
+            chunkskipFoundChunksCacheField = AccessTools.FieldRefAccess<IDictionary>(type, "foundChunksCache");
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(type, "FindClosestChunks"),
+                prefix: new HarmonyMethod(typeof(VanillaPsycastsExpanded), nameof(PreChunkskipFindClosestChunks)));
+
+            var genRadialCachedType = AccessTools.TypeByName("VanillaPsycastsExpanded.GenRadialCached");
+            Type[] radialArgs = [typeof(IntVec3), typeof(Map), typeof(float), typeof(bool)];
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(genRadialCachedType, "RadialDistinctThingsAround", radialArgs),
+                prefix: new HarmonyMethod(typeof(VanillaPsycastsExpanded), nameof(PreRadialDistinctThingsAround)));
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(genRadialCachedType, "WealthAround", radialArgs),
+                prefix: new HarmonyMethod(typeof(VanillaPsycastsExpanded), nameof(PreWealthAround)));
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(genRadialCachedType, "MeditationFociAround", radialArgs),
+                prefix: new HarmonyMethod(typeof(VanillaPsycastsExpanded), nameof(PreMeditationFociAround)));
+
+            allFociNearbyMethod = AccessTools.MethodDelegate<Func<Thing, Pawn, List<(Thing, float)>>>(
+                AccessTools.DeclaredMethod("VanillaPsycastsExpanded.StatPart_NearbyFoci:AllFociNearby"));
+            var focusBoostType = AccessTools.TypeByName("VanillaPsycastsExpanded.NearbyFocusBoostCachingUtility");
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(focusBoostType, "GetOrCacheModifiedFociBoost"),
+                prefix: new HarmonyMethod(typeof(VanillaPsycastsExpanded), nameof(PreGetOrCacheModifiedFociBoost)));
+
+            staticCacheFields =
+            [
+                AccessTools.DeclaredField(genRadialCachedType, "cache"),
+                AccessTools.DeclaredField(genRadialCachedType, "meditationFocusCache"),
+                AccessTools.DeclaredField(genRadialCachedType, "wealthCache"),
+                AccessTools.DeclaredField(focusBoostType, "cachedInfo"),
+            ];
+            if (staticCacheFields.Any(f => f == null || !typeof(IDictionary).IsAssignableFrom(f.FieldType)))
+                throw new MissingFieldException("VPE cache dictionaries changed: " + staticCacheFields.Join(f => f?.Name ?? "null"));
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(typeof(Verse.Profile.MemoryUtility), nameof(Verse.Profile.MemoryUtility.ClearAllMapsAndWorld)),
+                postfix: new HarmonyMethod(typeof(VanillaPsycastsExpanded), nameof(PostClearAllMapsAndWorld)));
+        }
+
+        private static void PreChunkskipFindClosestChunks(object __instance, LocalTargetInfo target)
+        {
+            // Simulation (warmup, Cast, a synced ValidateTarget) never reuses chunks found while hovering
+            if (MP.IsInMultiplayer && !MP.InInterface)
+                chunkskipFoundChunksCacheField(__instance)?.Remove(target);
+        }
+
+        private static HashSet<Thing> UncachedThingsAround(IntVec3 center, Map map, float radius, bool useCenter)
+        {
+            var things = new HashSet<Thing>();
+            var numCells = GenRadial.NumCellsInRadius(radius);
+            for (var i = useCenter ? 0 : 1; i < numCells; i++)
+            {
+                var c = GenRadial.RadialPattern[i] + center;
+                if (c.InBounds(map))
+                    things.UnionWith(c.GetThingList(map));
+            }
+
+            return things;
+        }
+
+        private static bool PreRadialDistinctThingsAround(IntVec3 center, Map map, float radius, bool useCenter, ref IEnumerable<Thing> __result)
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface)
+                return true;
+
+            __result = UncachedThingsAround(center, map, radius, useCenter);
+            return false;
+        }
+
+        private static bool PreWealthAround(IntVec3 center, Map map, float radius, bool useCenter, ref float __result)
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface)
+                return true;
+
+            var wealth = 0f;
+            foreach (var thing in UncachedThingsAround(center, map, radius, useCenter))
+                wealth += thing.GetStatValue(StatDefOf.MarketValue) * thing.stackCount;
+            __result = wealth;
+            return false;
+        }
+
+        private static bool PreMeditationFociAround(IntVec3 center, Map map, float radius, bool useCenter, ref IEnumerable<CompMeditationFocus> __result)
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface)
+                return true;
+
+            var foci = new HashSet<CompMeditationFocus>();
+            foreach (var thing in UncachedThingsAround(center, map, radius, useCenter))
+            {
+                var comp = thing.TryGetComp<CompMeditationFocus>();
+                if (comp != null)
+                    foci.Add(comp);
+            }
+
+            __result = foci;
+            return false;
+        }
+
+        private static bool PreGetOrCacheModifiedFociBoost(Pawn pawn, Thing focus, float basePsyfocus, ref float __result)
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface)
+                return true;
+
+            var value = basePsyfocus;
+            foreach (var (_, offset) in allFociNearbyMethod(focus, pawn))
+                value += offset;
+            __result = value;
+            return false;
+        }
+
+        private static void PostClearAllMapsAndWorld()
+        {
+            foreach (var field in staticCacheFields)
+                (field.GetValue(null) as IDictionary)?.Clear();
         }
 
         #endregion
