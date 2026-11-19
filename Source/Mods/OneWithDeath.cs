@@ -162,7 +162,97 @@ namespace Multiplayer.Compat
             PatchBookOfTheDead();
             PatchEnduviaSoul();
             PatchSoulIds();
+            PatchAltarProbe();
+            PatchPlacementDesignators();
         }
+
+        #region Altar float-menu probe, placement designators
+
+        // WorkGiver_Altar.StartOrResumeBillJob backs a bill off (nextTickToSearchForIngredients = now + 300) when no
+        // Control Servitor is in range or it holds too little energy. Unlike its final "no ingredients" branch this is
+        // not gated on FloatMenuMakerMap.makingFor, so right-clicking the altar with a pawn (the float menu's work
+        // giver probe) backed the bill off on the clicking peer only, whose pawns then skipped that bill for 300 ticks
+        // (sync-lint ui-state). In the interface the bills' search ticks are put back after the probe.
+        private static void PatchAltarProbe()
+        {
+            var method = AccessTools.DeclaredMethod("OneWithDeath.WorkGiver_Altar:StartOrResumeBillJob");
+            if (method == null)
+            {
+                Log.Warning("MPCompat :: OneWithDeath - could not find WorkGiver_Altar.StartOrResumeBillJob, an altar float menu can back its bills off on one peer");
+                return;
+            }
+
+            MpCompat.harmony.Patch(method,
+                prefix: new HarmonyMethod(typeof(OneWithDeath), nameof(PreAltarBillProbe)),
+                finalizer: new HarmonyMethod(typeof(OneWithDeath), nameof(FinalizeAltarBillProbe)));
+        }
+
+        private static void PreAltarBillProbe(IBillGiver giver, out List<(Bill bill, int tick)> __state)
+        {
+            __state = null;
+            if (!MP.IsInMultiplayer || !MP.InInterface || giver?.BillStack == null)
+                return;
+
+            __state = new List<(Bill, int)>(giver.BillStack.Count);
+            foreach (var bill in giver.BillStack)
+                __state.Add((bill, bill.nextTickToSearchForIngredients));
+        }
+
+        private static Exception FinalizeAltarBillProbe(Exception __exception, List<(Bill bill, int tick)> __state)
+        {
+            if (__state != null)
+            {
+                foreach (var (bill, tick) in __state)
+                    bill.nextTickToSearchForIngredients = tick;
+            }
+
+            return __exception;
+        }
+
+        // The four placement designators (Abductor Core and Rift Intake/Emitter from the dimensional core, Abductor
+        // Output from the inner core) take constructor arguments, so MP's catch-all Designator worker could not
+        // construct them when the placement command was read: placing one failed on every peer. They are rebuilt
+        // from the core (abductor) or the owner soul id (rifts).
+        private static void PatchPlacementDesignators()
+        {
+            foreach (var (typeName, argType) in new[]
+                     {
+                         ("OneWithDeath.Designator_PlaceAbductorCore", "OneWithDeath.Building_DimensionalCore"),
+                         ("OneWithDeath.Designator_PlaceAbductorOutput", "OneWithDeath.Building_DimensionalCoreInner"),
+                         ("OneWithDeath.Designator_PlaceRiftIntake", null),
+                         ("OneWithDeath.Designator_PlaceRiftEmitter", null),
+                     })
+            {
+                var type = AccessTools.TypeByName(typeName);
+                var arg = argType == null ? typeof(string) : AccessTools.TypeByName(argType);
+                var ctor = type == null || arg == null ? null : AccessTools.DeclaredConstructor(type, [arg]);
+                var field = type == null ? null : AccessTools.DeclaredField(type, argType == null ? "soulID" : "core");
+                if (ctor == null || field == null)
+                {
+                    Log.Warning($"MPCompat :: OneWithDeath - could not find {typeName}({arg?.Name}) or its field, placing it fails in MP");
+                    continue;
+                }
+
+                var isSoulId = argType == null;
+                MP.RegisterSyncWorker<Designator>((SyncWorker sync, ref Designator designator) =>
+                {
+                    if (sync.isWriting)
+                    {
+                        if (isSoulId)
+                            sync.Write((string)field.GetValue(designator));
+                        else
+                            sync.Write((Thing)field.GetValue(designator));
+                    }
+                    else
+                    {
+                        object value = isSoulId ? sync.Read<string>() : sync.Read<Thing>();
+                        designator = (Designator)ctor.Invoke([value]);
+                    }
+                }, type);
+            }
+        }
+
+        #endregion
 
         private static readonly MethodInfo GuidNewGuid = AccessTools.DeclaredMethod(typeof(Guid), nameof(Guid.NewGuid));
 
@@ -1738,6 +1828,17 @@ namespace Multiplayer.Compat
             MpCompat.harmony.Patch(AccessTools.DeclaredMethod(dimensionStatusType, nameof(Window.DoWindowContents)),
                 prefix: new HarmonyMethod(type, nameof(PreDimensionStatusDraw)),
                 finalizer: new HarmonyMethod(type, nameof(FinalizeWatchEnd)));
+            // The status window also stores its recomputed "available points" into the tracker every frame while
+            // open (necroTracker.dimensionPoints), on the viewing peer only; simulation keeps its own count (kill XP,
+            // pocket map creation/destruction, external save restore). Keep the drawn value local.
+            dimensionPointsField = AccessTools.DeclaredField(trackerType, "dimensionPoints");
+            dimensionStatusTrackerField = AccessTools.DeclaredField(dimensionStatusType, "necroTracker");
+            if (dimensionPointsField == null || dimensionStatusTrackerField == null)
+                Log.Warning("MPCompat :: OneWithDeath - could not find Pawn_NecromancerTracker.dimensionPoints or Dialog_DimensionStatus.necroTracker, the status window rewrites the points on the viewing peer");
+            else
+                MpCompat.harmony.Patch(AccessTools.DeclaredMethod(dimensionStatusType, nameof(Window.DoWindowContents)),
+                    prefix: new HarmonyMethod(type, nameof(PreKeepDimensionPoints)),
+                    finalizer: new HarmonyMethod(type, nameof(FinalizeKeepDimensionPoints)));
 
             MP.RegisterSyncMethod(AccessTools.DeclaredMethod("OneWithDeath.Dialog_SetRitualCounter:ExecuteDestruction")).SetDebugOnly();
         }
@@ -1813,6 +1914,26 @@ namespace Multiplayer.Compat
                 return;
             var field = AccessTools.Field(comp.GetType(), "unlockedStabilizerLimit");
             field.SetValue(comp, (int)field.GetValue(comp) + 1);
+        }
+
+        private static FieldInfo dimensionPointsField;
+        private static FieldInfo dimensionStatusTrackerField;
+
+        private static void PreKeepDimensionPoints(Window __instance, out (object tracker, int points)? __state)
+        {
+            __state = null;
+            if (!MP.IsInMultiplayer)
+                return;
+            var tracker = dimensionStatusTrackerField.GetValue(__instance);
+            if (tracker != null)
+                __state = (tracker, (int)dimensionPointsField.GetValue(tracker));
+        }
+
+        private static Exception FinalizeKeepDimensionPoints(Exception __exception, (object tracker, int points)? __state)
+        {
+            if (__state is { } state)
+                dimensionPointsField.SetValue(state.tracker, state.points);
+            return __exception;
         }
 
         private static void PreDimensionStatusDraw(Window __instance, ref bool __state)
