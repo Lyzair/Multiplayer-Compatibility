@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using Multiplayer.API;
 using RimWorld;
@@ -97,6 +98,7 @@ namespace Multiplayer.Compat
             PatchDraftGizmos();
             PatchCacheDeterminism();
             PatchMaxNutritionStatCache();
+            PatchInterfaceWrites();
         }
 
         private static void PatchCancelHediffGizmos()
@@ -260,6 +262,9 @@ namespace Multiplayer.Compat
             if (!MP.IsInMultiplayer)
                 return;
 
+            if (Find.TickManager.TicksGame % BodyOverrideInterval == 0)
+                ApplyBodyTypeOverrides();
+
             var target = Find.TickManager.TicksGame - 1;
             var delta = target - getBsTick();
             if (delta == 0)
@@ -321,6 +326,11 @@ namespace Multiplayer.Compat
             if (Current.ProgramState != ProgramState.Playing)
                 return false;
 
+            return InSimulation();
+        }
+
+        private static bool InSimulation()
+        {
             // Simulation only: a tickable is ticking, or a command executes outside a save-and-reload.
             // Not "outside a long event": the tick MP runs once after every load (LoadPatch, "Inits all
             // caches") runs inside the async LoadingLongEvent on a joining client but outside any long
@@ -331,6 +341,146 @@ namespace Multiplayer.Compat
 
             return !MP.InInterface
                    && currentLongEventField?.GetValue(null) == null;
+        }
+        // Saved state written from interface reads (sync-lint ui-write, ISSUES #343). Each write below happened on
+        // whichever peer read first - a health tab, a tooltip, a gizmo, a pawn being drawn - so it is skipped
+        // outside the simulation (InSimulation: MP ticking, or a command executing outside a save-and-reload) and
+        // left to a simulation read, which every peer makes at the same tick:
+        // - Pawn_HealthScale.Postfix (the Pawn.HealthScale getter) rescales every Hediff_Injury.severityInt and sets
+        //   the saved BSCache.injuriesRescaled on the first read after a size change. Outside the simulation it now
+        //   reads injuriesRescaled as true (no rescale, the flag stays false); the next simulation read of
+        //   HealthScale (damage, healing, lethal-damage checks) does the rescale.
+        // - SoulEnergyTracker.Resource (CompAbilityEffect_PoolCost.CanCast from the ability gizmo and targeter)
+        //   calls Pawn_HealthTracker.GetOrAddHediff(BS_SoulPowerHediff), adding a saved hediff (load id, Rand in
+        //   AddHediff) when the pawn lacks it. Outside the simulation it only looks the hediff up; casting the
+        //   ability runs Resource in the synced cast, and BSCache.DelayedUpdate adds the hediff for soul power.
+        // - GenderMethods.TrySetGenderBody (PawnRenderNode_Body.GraphicFor postfix) re-applies the saved
+        //   BSCache.overridenBodyDef to story.bodyType during graphics init on the drawing peer. Outside the
+        //   simulation the store is skipped; cache regeneration (UpdateBodyHeadAndBeardPostGenderChange) still
+        //   applies it in simulation, and every BodyOverrideInterval ticks the cache component re-applies it to
+        //   spawned pawns whose body type was reset (e.g. by an age-up), ordered by thing id, on every peer.
+        private const int BodyOverrideInterval = 250;
+        private static PropertyInfo pawnCachesProperty;
+        private static FieldInfo overridenBodyDefField;
+        private static FieldInfo bodyGraphicPathField;
+
+        private static void PatchInterfaceWrites()
+        {
+            var harmony = MpCompat.harmony;
+
+            var healthScalePostfix = AccessTools.DeclaredMethod("BigAndSmall.Pawn_HealthScale:Postfix");
+            if (healthScalePostfix == null)
+                Log.Warning("MPCompat :: BigSmallFramework - could not find Pawn_HealthScale.Postfix, injury rescaling stays on the first reading peer");
+            else
+                harmony.Patch(healthScalePostfix, transpiler: new HarmonyMethod(typeof(BigSmallFramework), nameof(ReplaceInjuriesRescaled)));
+
+            var soulResource = AccessTools.DeclaredMethod("BigAndSmall.SoulEnergyTracker:Resource");
+            if (soulResource == null)
+                Log.Warning("MPCompat :: BigSmallFramework - could not find SoulEnergyTracker.Resource, CanCast keeps adding the soul power hediff on the viewing peer");
+            else
+                harmony.Patch(soulResource, transpiler: new HarmonyMethod(typeof(BigSmallFramework), nameof(ReplaceGetOrAddHediff)));
+
+            var trySetGenderBody = AccessTools.DeclaredMethod("BigAndSmall.GenderMethods:TrySetGenderBody");
+            if (trySetGenderBody == null)
+                Log.Warning("MPCompat :: BigSmallFramework - could not find GenderMethods.TrySetGenderBody, body type overrides stay applied by the drawing peer");
+            else
+                harmony.Patch(trySetGenderBody, transpiler: new HarmonyMethod(typeof(BigSmallFramework), nameof(ReplaceBodyTypeStore)));
+
+            var cacheType = AccessTools.TypeByName("BigAndSmall.BSCache");
+            var scalerType = AccessTools.TypeByName("BigAndSmall.HumanoidPawnScaler");
+            overridenBodyDefField = cacheType == null ? null : AccessTools.Field(cacheType, "overridenBodyDef");
+            bodyGraphicPathField = cacheType == null ? null : AccessTools.Field(cacheType, "bodyGraphicPath");
+            var cacheProperty = scalerType == null ? null : AccessTools.Property(scalerType, "Cache");
+            pawnCachesProperty = cacheProperty?.GetGetMethod(true)?.IsStatic == true && typeof(IDictionary).IsAssignableFrom(cacheProperty.PropertyType) ? cacheProperty : null;
+            if (overridenBodyDefField == null || bodyGraphicPathField == null || pawnCachesProperty == null)
+            {
+                pawnCachesProperty = null;
+                Log.Warning("MPCompat :: BigSmallFramework - could not find BSCache.overridenBodyDef/bodyGraphicPath or HumanoidPawnScaler.Cache, body type overrides are not re-applied in simulation");
+            }
+        }
+
+        private static IEnumerable<CodeInstruction> ReplaceInjuriesRescaled(IEnumerable<CodeInstruction> instr, MethodBase baseMethod)
+        {
+            var field = AccessTools.Field(AccessTools.TypeByName("BigAndSmall.BSCache"), "injuriesRescaled");
+            var replaced = 0;
+
+            foreach (var ci in instr)
+            {
+                yield return ci;
+
+                if (ci.opcode == OpCodes.Ldfld && ci.operand is FieldInfo f && f == field)
+                {
+                    yield return new CodeInstruction(OpCodes.Call, AccessTools.DeclaredMethod(typeof(BigSmallFramework), nameof(RescaledOrOutsideSimulation)));
+                    replaced++;
+                }
+            }
+
+            if (replaced != 1)
+                Log.Warning($"MPCompat :: BigSmallFramework - expected 1 injuriesRescaled read in {baseMethod.DeclaringType?.Name}:{baseMethod.Name}, patched {replaced}");
+        }
+
+        private static bool RescaledOrOutsideSimulation(bool injuriesRescaled)
+            => injuriesRescaled || (MP.IsInMultiplayer && !InSimulation());
+
+        private static IEnumerable<CodeInstruction> ReplaceGetOrAddHediff(IEnumerable<CodeInstruction> instr, MethodBase baseMethod)
+            => instr.ReplaceMethod(
+                AccessTools.DeclaredMethod(typeof(Pawn_HealthTracker), nameof(Pawn_HealthTracker.GetOrAddHediff)),
+                AccessTools.DeclaredMethod(typeof(BigSmallFramework), nameof(GetOrAddHediffInSimulation)),
+                baseMethod,
+                expectedReplacements: 1);
+
+        private static Hediff GetOrAddHediffInSimulation(Pawn_HealthTracker health, HediffDef def, BodyPartRecord part, DamageInfo? dinfo, DamageWorker.DamageResult result)
+        {
+            if (MP.IsInMultiplayer && !InSimulation())
+                return health.hediffSet.GetFirstHediffOfDef(def);
+
+            return health.GetOrAddHediff(def, part, dinfo, result);
+        }
+
+        private static IEnumerable<CodeInstruction> ReplaceBodyTypeStore(IEnumerable<CodeInstruction> instr, MethodBase baseMethod)
+        {
+            var field = AccessTools.DeclaredField(typeof(Pawn_StoryTracker), nameof(Pawn_StoryTracker.bodyType));
+            var replaced = 0;
+
+            foreach (var ci in instr)
+            {
+                if (ci.opcode == OpCodes.Stfld && ci.operand is FieldInfo f && f == field)
+                {
+                    ci.opcode = OpCodes.Call;
+                    ci.operand = AccessTools.DeclaredMethod(typeof(BigSmallFramework), nameof(SetBodyTypeInSimulation));
+                    replaced++;
+                }
+
+                yield return ci;
+            }
+
+            if (replaced != 1)
+                Log.Warning($"MPCompat :: BigSmallFramework - expected 1 bodyType store in {baseMethod.DeclaringType?.Name}:{baseMethod.Name}, replaced {replaced}");
+        }
+
+        private static void SetBodyTypeInSimulation(Pawn_StoryTracker story, BodyTypeDef bodyType)
+        {
+            if (!MP.IsInMultiplayer || InSimulation())
+                story.bodyType = bodyType;
+        }
+
+        private static void ApplyBodyTypeOverrides()
+        {
+            if (pawnCachesProperty?.GetValue(null) is not IDictionary pawnCaches)
+                return;
+
+            foreach (var pawn in Find.Maps.SelectMany(map => map.mapPawns.AllPawnsSpawned).OrderBy(pawn => pawn.thingIDNumber))
+            {
+                if (pawn.story == null || pawnCaches[pawn] is not { } cache)
+                    continue;
+                if (bodyGraphicPathField.GetValue(cache) != null)
+                    continue;
+                if (overridenBodyDefField.GetValue(cache) is not BodyTypeDef body || pawn.story.bodyType == body)
+                    continue;
+
+                pawn.story.bodyType = body;
+                pawn.Drawer?.renderer?.SetAllGraphicsDirty();
+            }
         }
     }
 }
