@@ -66,6 +66,16 @@ public class CharacterDevelopment
         else
             MP.RegisterSyncMethod(generateBubbles);
 
+        // GenerateNodeForRarity (inside the synced GenerateGlobalRewardBubbles and the bestow command) takes
+        // the map for reward items and pawns from `Find.AnyPlayerHomeMap ?? Find.CurrentMap`; the fallback is
+        // this player's view (sync-lint sim-input). In MP it becomes null: no home map, no bubble, on every peer.
+        var generateNode = AccessTools.DeclaredMethod(utilityType, "GenerateNodeForRarity");
+
+        if (generateNode == null)
+            Log.Warning("MPCompat :: Character Development - could not find WantsAndQuirksUtility:GenerateNodeForRarity, its CurrentMap fallback stays");
+        else
+            MpCompat.harmony.Patch(generateNode, transpiler: new HarmonyMethod(typeof(CharacterDevelopment), nameof(CurrentMapToNullInMp)));
+
         // The bestow replacement bubble runs inside the synced bestow command (see "Bestow reward");
         // the characters tab's PreOpen cleanup stays client-local (see the "Not patched" region), so
         // the values it produces cannot be made to agree. What must not
@@ -589,4 +599,10 @@ public class CharacterDevelopment
     // to be on identical Character Development settings.
 
     #endregion
+
+    private static IEnumerable<CodeInstruction> CurrentMapToNullInMp(IEnumerable<CodeInstruction> instr, MethodBase baseMethod)
+        => instr.ReplaceMethod(AccessTools.PropertyGetter(typeof(Find), nameof(Find.CurrentMap)),
+            AccessTools.DeclaredMethod(typeof(CharacterDevelopment), nameof(CurrentMapOutsideMp)), baseMethod);
+
+    private static Map CurrentMapOutsideMp() => MP.IsInMultiplayer ? null : Find.CurrentMap;
 }
