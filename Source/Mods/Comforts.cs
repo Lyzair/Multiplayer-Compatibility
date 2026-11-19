@@ -4,6 +4,8 @@ using System.Linq;
 using System.Reflection;
 using HarmonyLib;
 using Multiplayer.API;
+using RimWorld;
+using UnityEngine;
 using Verse;
 
 namespace Multiplayer.Compat;
@@ -137,6 +139,35 @@ public class Comforts
             MpCompat.harmony.Patch(invalidateForMethod,
                 prefix: new HarmonyMethod(typeof(Comforts), nameof(SkipInInterface)));
         }
+
+        #region The preference cache across a join
+
+        // The same cache is never saved and ComfortsShiftTracker.FinalizeInit clears it: a joining client (or a resync)
+        // starts with no entries while the host keeps its lastSatisfied stamps, refresh ticks and refreshed extras, so the
+        // client's Need_Comforts CurLevel and PP_* thoughts drift until every stamp is renewed, and its 2500-tick refresh
+        // phase stays offset from the host's for good (ISSUES #433 lead). In multiplayer the tracker's ExposeData also
+        // saves every cached PawnPrefs (all fields, by reflection); a load puts them back after FinalizeInit's clear. The
+        // mod settings' WriteSettings (closing the settings window, one player) no longer clears the cache in MP.
+        if (prefsCacheField != null && TryResolvePawnPrefsFields())
+        {
+            var exposeData = AccessTools.DeclaredMethod(shiftTrackerType, "ExposeData");
+            var finalizeInit = AccessTools.DeclaredMethod(shiftTrackerType, "FinalizeInit");
+            if (exposeData == null || finalizeInit == null)
+                Log.Warning("MPCompat :: Comforts - could not find ComfortsShiftTracker.ExposeData/FinalizeInit, the preference cache is not saved for joining players");
+            else
+            {
+                MpCompat.harmony.Patch(exposeData, postfix: new HarmonyMethod(typeof(Comforts), nameof(PostShiftTrackerExposeData)));
+                MpCompat.harmony.Patch(finalizeInit, postfix: new HarmonyMethod(typeof(Comforts), nameof(PostShiftTrackerFinalizeInit)));
+            }
+
+            var writeSettings = AccessTools.DeclaredMethod("Comforts.ComfortsMod:WriteSettings");
+            if (writeSettings == null)
+                Log.Warning("MPCompat :: Comforts - could not find ComfortsMod.WriteSettings, closing the mod settings keeps clearing one player's preference cache");
+            else
+                MpCompat.harmony.Patch(writeSettings, transpiler: new HarmonyMethod(typeof(Comforts), nameof(ReplaceSettingsInvalidate)));
+        }
+
+        #endregion
 
         #endregion
 
@@ -295,6 +326,156 @@ public class Comforts
     }
 
     private static bool SkipInInterface() => !MP.IsInMultiplayer || !MP.InInterface;
+
+    private static Type pawnPrefsType;
+    private static FieldInfo[] pawnPrefsFields;
+    private static List<CachedPrefs> loadedPrefs;
+
+    private static readonly HashSet<Type> ScribedValueTypes = [typeof(int), typeof(bool), typeof(float), typeof(string), typeof(Color)];
+
+    private static bool TryResolvePawnPrefsFields()
+    {
+        pawnPrefsType = AccessTools.TypeByName("Comforts.PawnPrefs");
+        if (pawnPrefsType == null)
+        {
+            Log.Warning("MPCompat :: Comforts - could not find type Comforts.PawnPrefs, the preference cache is not saved for joining players");
+            return false;
+        }
+
+        var fields = pawnPrefsType.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        foreach (var field in fields)
+        {
+            var type = field.FieldType;
+            if (ScribedValueTypes.Contains(type) || type == typeof(ThingDef) || type == typeof(List<ThingDef>) ||
+                type == typeof(List<JoyKindDef>) || type == typeof(List<string>) || type == typeof(HashSet<string>) ||
+                type == typeof(Dictionary<string, int>))
+                continue;
+
+            Log.Warning($"MPCompat :: Comforts - PawnPrefs.{field.Name} has unexpected type {type}, the preference cache is not saved for joining players");
+            return false;
+        }
+
+        pawnPrefsFields = fields;
+        return true;
+    }
+
+    private static void PostShiftTrackerExposeData()
+    {
+        if (Scribe.mode == LoadSaveMode.Saving)
+        {
+            if (!MP.IsInMultiplayer || prefsCacheField.GetValue(null) is not System.Collections.IDictionary cache)
+                return;
+            var entries = new List<CachedPrefs>();
+            foreach (System.Collections.DictionaryEntry entry in cache)
+                entries.Add(new CachedPrefs { pawnId = (int)entry.Key, prefs = entry.Value });
+            Scribe_Collections.Look(ref entries, "mpCompatPrefsCache", LookMode.Deep);
+        }
+        else if (Scribe.mode == LoadSaveMode.LoadingVars)
+        {
+            List<CachedPrefs> entries = null;
+            Scribe_Collections.Look(ref entries, "mpCompatPrefsCache", LookMode.Deep);
+            loadedPrefs = entries;
+        }
+    }
+
+    // FinalizeInit cleared the cache; refill it from the save. A save without the node leaves it cleared.
+    private static void PostShiftTrackerFinalizeInit()
+    {
+        var entries = loadedPrefs;
+        loadedPrefs = null;
+        if (entries == null || prefsCacheField.GetValue(null) is not System.Collections.IDictionary cache)
+            return;
+
+        cache.Clear();
+        foreach (var entry in entries)
+            if (entry?.prefs != null)
+                cache[entry.pawnId] = entry.prefs;
+    }
+
+    private static IEnumerable<CodeInstruction> ReplaceSettingsInvalidate(IEnumerable<CodeInstruction> instr)
+        => instr.ReplaceMethod(invalidateCacheMethod,
+            AccessTools.DeclaredMethod(typeof(Comforts), nameof(InvalidateCacheOutsideMultiplayer)),
+            expectedReplacements: 1);
+
+    private static void InvalidateCacheOutsideMultiplayer()
+    {
+        if (!MP.IsInMultiplayer)
+            invalidateCacheMethod.Invoke(null, Array.Empty<object>());
+    }
+
+    public class CachedPrefs : IExposable
+    {
+        public int pawnId;
+        public object prefs;
+
+        public void ExposeData()
+        {
+            if (Scribe.mode != LoadSaveMode.Saving && Scribe.mode != LoadSaveMode.LoadingVars)
+                return;
+
+            Scribe_Values.Look(ref pawnId, "pawnId");
+            if (Scribe.mode == LoadSaveMode.LoadingVars)
+                prefs = Activator.CreateInstance(pawnPrefsType);
+            if (!Scribe.EnterNode("prefs"))
+                return;
+            try
+            {
+                foreach (var field in pawnPrefsFields)
+                    ExposeField(field);
+            }
+            finally
+            {
+                Scribe.ExitNode();
+            }
+        }
+
+        private void ExposeField(FieldInfo field)
+        {
+            var type = field.FieldType;
+            var name = field.Name;
+            if (type == typeof(int)) Look<int>(field, name);
+            else if (type == typeof(bool)) Look<bool>(field, name);
+            else if (type == typeof(float)) Look<float>(field, name);
+            else if (type == typeof(string)) Look<string>(field, name);
+            else if (type == typeof(Color)) Look<Color>(field, name);
+            else if (type == typeof(ThingDef))
+            {
+                var value = (ThingDef)field.GetValue(prefs);
+                Scribe_Defs.Look(ref value, name);
+                if (Scribe.mode == LoadSaveMode.LoadingVars) field.SetValue(prefs, value);
+            }
+            else if (type == typeof(List<ThingDef>)) LookList<ThingDef>(field, name, LookMode.Def);
+            else if (type == typeof(List<JoyKindDef>)) LookList<JoyKindDef>(field, name, LookMode.Def);
+            else if (type == typeof(List<string>)) LookList<string>(field, name, LookMode.Value);
+            else if (type == typeof(HashSet<string>))
+            {
+                var value = (HashSet<string>)field.GetValue(prefs);
+                Scribe_Collections.Look(ref value, name, LookMode.Value);
+                if (Scribe.mode == LoadSaveMode.LoadingVars) field.SetValue(prefs, value ?? []);
+            }
+            else if (type == typeof(Dictionary<string, int>))
+            {
+                var value = (Dictionary<string, int>)field.GetValue(prefs);
+                Scribe_Collections.Look(ref value, name, LookMode.Value, LookMode.Value);
+                if (Scribe.mode == LoadSaveMode.LoadingVars) field.SetValue(prefs, value ?? new Dictionary<string, int>());
+            }
+        }
+
+        private void Look<T>(FieldInfo field, string name)
+        {
+            var value = (T)field.GetValue(prefs);
+            // forceSave: a missing node would load as default(T), not the field's initial value (-999999 stamps).
+            Scribe_Values.Look(ref value, name, default, forceSave: true);
+            if (Scribe.mode == LoadSaveMode.LoadingVars) field.SetValue(prefs, value);
+        }
+
+        private void LookList<T>(FieldInfo field, string name, LookMode mode)
+        {
+            var value = (List<T>)field.GetValue(prefs);
+            Scribe_Collections.Look(ref value, name, mode);
+            if (Scribe.mode == LoadSaveMode.LoadingVars) field.SetValue(prefs, value ?? []);
+        }
+    }
 
     private static void SyncShiftTracker(SyncWorker sync, ref GameComponent comp)
     {
