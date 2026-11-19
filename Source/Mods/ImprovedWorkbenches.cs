@@ -163,6 +163,60 @@ namespace Multiplayer.Compat
                 MpCompat.harmony.Patch(thingFilterDialogDraw,
                     transpiler: new HarmonyMethod(typeof(ImprovedWorkbenches), nameof(ReplaceOutputFilterCommit)));
             }
+
+            // 5. Linked bills (sync-lint proof ui-state) - ExtendedBillDataStorage.MirrorBillToLinkedBills copies the
+            // viewed bill's settings (ingredient filter, radius, store mode, paused, pawn restriction, repeat mode and
+            // target count, hp/quality range, the extended data ...) onto every bill linked to it. The mod calls it
+            // only from the interface: every frame of DrawFilters (bill config dialog) and from the ITab_Bills
+            // TabUpdate prefix for the moused-over bill. Multiplayer syncs the edit of the viewed bill itself, but the
+            // linked copies changed on the viewing peer alone, so linked bills worked to different settings per peer.
+            // In MP the interface call only compares the bill's saved form (throttled) with the last one it mirrored
+            // and sends the mirror as a synced call when it changed; the command mirrors on every peer.
+            getBillSetContainingMethod = AccessTools.DeclaredMethod(storageType, "GetBillSetContaining");
+            MP.RegisterSyncMethod(typeof(ImprovedWorkbenches), nameof(SyncedMirrorToLinkedBills));
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod("ImprovedWorkbenches.ExtendedBillDataStorage:MirrorBillToLinkedBills"),
+                prefix: new HarmonyMethod(typeof(ImprovedWorkbenches), nameof(PreMirrorToLinkedBills)));
+        }
+
+        // --- Linked bills ---
+
+        private static MethodInfo getBillSetContainingMethod;
+        private static MethodInfo mirrorBillToLinkedBillsMethod;
+        private static readonly Dictionary<Bill_Production, (string signature, float checkedAt)> mirroredSignatures = new();
+        private const float MirrorCheckInterval = 0.25f;
+
+        private static bool PreMirrorToLinkedBills(object __instance, Bill_Production sourceBill)
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface)
+                return true;
+            if (sourceBill == null || getBillSetContainingMethod?.Invoke(__instance, new object[] { sourceBill }) == null)
+                return false;
+
+            var now = UnityEngine.Time.realtimeSinceStartup;
+            mirroredSignatures.TryGetValue(sourceBill, out var last);
+            if (last.signature != null && now - last.checkedAt < MirrorCheckInterval)
+                return false;
+
+            var signature = Scribe.mode == LoadSaveMode.Inactive ? Scribe.saver.DebugOutputFor(sourceBill) : null;
+            if (string.IsNullOrEmpty(signature))
+                return false;
+
+            if (mirroredSignatures.Count > 64)
+                mirroredSignatures.Clear();
+            mirroredSignatures[sourceBill] = (signature, now);
+            if (signature != last.signature)
+                SyncedMirrorToLinkedBills(sourceBill);
+            return false;
+        }
+
+        private static void SyncedMirrorToLinkedBills(Bill_Production sourceBill)
+        {
+            var storage = ExtendedBillDataStorageInstance;
+            if (storage == null || sourceBill == null || sourceBill.DeletedOrDereferenced)
+                return;
+
+            mirrorBillToLinkedBillsMethod ??= AccessTools.DeclaredMethod(extendedBillDataStorageType, "MirrorBillToLinkedBills");
+            mirrorBillToLinkedBillsMethod.Invoke(storage, new object[] { sourceBill });
         }
 
         private static object ExtendedBillDataStorageInstance => Find.World?.GetComponent(extendedBillDataStorageType);
