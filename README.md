@@ -64,6 +64,7 @@ Healer Mech Serum Choice | [![url][steam]](https://steamcommunity.com/sharedfile
 Immortals | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=1984905966) 
 LightsOut | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2584269293) [![url][repo]](https://github.com/NathanIkola/LightsOut)
 Medical Tab | [![url][steam]](https://steamcommunity.com/workshop/filedetails/?id=715565817) [![url][repo]](https://github.com/fluffy-mods/MedicalTab)
+Medieval Overhaul: QoL & Fixes | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3796380591)
 Medicines+ | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2558272601) [![url][repo]](https://github.com/Atla55/Medicines-Plus)
 Minify Everything | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=872762753) [![url][repo]](https://github.com/erdelf/MinifyEverything)
 Misc. Robots | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=724602224) 
