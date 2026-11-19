@@ -31,6 +31,13 @@ namespace Multiplayer.Compat
 
         public AnimalTraitsSystem(ModContentPack mod)
         {
+            // Patch_BodySize (a Pawn.BodySize postfix) keeps the trait body-size factor per animal in a static
+            // dictionary stamped with TicksGame and trusted for 300 ticks, filled by whichever caller asks first -
+            // targeting validators, inspect panes and pawn drawing on the looking peer included - so that peer's
+            // simulation read an older factor (hunger, carry capacity, corpse nutrition) than the others (ISSUES #81
+            // shape, sync-lint proof ui-state). Interface calls keep their answer but leave the cache as it was.
+            InterfaceCacheGuard.Guard("Animal Traits System", "AnimalTraitExtension.Patch_BodySize", "GetCachedBodySizeFactor", "bodySizeCache");
+
             var componentType = AccessTools.TypeByName("AnimalTraitExtension.AnimalTraitsGameComponent");
             var settingsType = AccessTools.TypeByName("AnimalTraitExtension.AnimalTraitsSettings");
             var initializerType = AccessTools.TypeByName("AnimalTraitExtension.AnimalTraitsModInitializer");
