@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using HarmonyLib;
 using Multiplayer.API;
+using RimWorld;
 using Verse;
 
 namespace Multiplayer.Compat
@@ -95,6 +96,7 @@ namespace Multiplayer.Compat
             PatchAutoPregnancy();
             PatchDraftGizmos();
             PatchCacheDeterminism();
+            PatchMaxNutritionStatCache();
         }
 
         private static void PatchCancelHediffGizmos()
@@ -138,6 +140,42 @@ namespace Multiplayer.Compat
             MpCompat.RegisterLambdaDelegate(type, "AddCoverGizmo", 1);
             MpCompat.RegisterLambdaDelegate(type, "AddHuntGizmo", 3);
             MpCompat.RegisterLambdaDelegate(type, "AddAIControlGizmo", 1);
+        }
+
+        // BS_MaxNutritionFromSize is read with cacheStaleAfterTicks: int.MaxValue, so StatWorker's unsaved
+        // temporaryStatCache entry for a pawn is never refreshed by GetValue once it exists. BSCache.CalculateSize
+        // (cache regeneration - also from the interface: tooltips, ability targeting, Character Editor) pushes
+        // the size multiplier into that entry through StatWorker_MaxNutritionFromSize.SetTemporaryStatCache,
+        // which adds a missing entry (without GetValueUnfinalized's baby check) and leaves an existing one
+        // untouched (StatCacheEntry is a struct, the modified copy is dropped). Which value an entry holds forever
+        // then depends on what touched the pawn first on that peer: a regeneration from one player's interface,
+        // the joining client's FinalizeInit regeneration, or a simulation GetValue (sync-lint tick-cache 0.8.24).
+        // In multiplayer the entry is dropped instead, so the next read recomputes it from the pawn's current
+        // cache - the same value on every peer.
+        private static AccessTools.FieldRef<StatWorker, Dictionary<Thing, StatCacheEntry>> temporaryStatCache;
+
+        private static void PatchMaxNutritionStatCache()
+        {
+            var workerType = AccessTools.TypeByName("BigAndSmall.StatWorker_MaxNutritionFromSize");
+            var method = workerType == null ? null : AccessTools.DeclaredMethod(workerType, "SetTemporaryStatCache", new[] { typeof(Pawn), typeof(float) });
+            if (method == null)
+            {
+                Log.Warning("MPCompat :: BigSmallFramework - could not find StatWorker_MaxNutritionFromSize.SetTemporaryStatCache, max nutrition stat cache stays per peer");
+                return;
+            }
+
+            temporaryStatCache = AccessTools.FieldRefAccess<StatWorker, Dictionary<Thing, StatCacheEntry>>("temporaryStatCache");
+            MpCompat.harmony.Patch(method, prefix: new HarmonyMethod(typeof(BigSmallFramework), nameof(PreSetTemporaryStatCache)));
+        }
+
+        private static bool PreSetTemporaryStatCache(StatWorker __instance, Pawn pawn)
+        {
+            if (!MP.IsInMultiplayer)
+                return true;
+
+            if (pawn != null)
+                temporaryStatCache(__instance)?.Remove(pawn);
+            return false;
         }
 
         private static FieldInfo schedulePostUpdateField;
