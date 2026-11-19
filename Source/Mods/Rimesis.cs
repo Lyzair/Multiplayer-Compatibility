@@ -1,5 +1,8 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
 
 using HarmonyLib;
 using Multiplayer.API;
@@ -51,6 +54,46 @@ public class Rimesis
 
         SyncScoutRecruitment();
         SyncProtectionBreak();
+        SkipLoadTimeBrightLordQueue();
+    }
+
+    // RimesisWorldComponent.ExposeData's PostLoadInit queues a LongEventHandler.ExecuteWhenFinished
+    // lambda that, when the Bright Lord quest is not issued and an active record is level 3+, calls
+    // QueueBrightLordQuest - which pulls nextBrightLordQuestAttemptTick down to now and tries
+    // BrightLordSpiritUtility.TryIssueQuest (QuestScriptDef.CanRun, quest generation, ids) at once.
+    // A join loads the game on the client only, so the client tried (and could issue the quest)
+    // while the host waited for its saved attempt tick (sync-lint load-counter). The pending flag
+    // and attempt tick are saved, and every path that reaches level 3 queues the quest in
+    // simulation, so in MP the load-time call is dropped and the world tick makes the attempt on
+    // every peer.
+    private static void SkipLoadTimeBrightLordQueue()
+    {
+        var queue = AccessTools.DeclaredMethod(worldComponentType, "QueueBrightLordQuest");
+        var lambda = queue == null ? null : worldComponentType.GetMethods(AccessTools.allDeclared)
+            .Concat(worldComponentType.GetNestedTypes(AccessTools.all).SelectMany(t => t.GetMethods(AccessTools.allDeclared)))
+            .FirstOrDefault(m => m.Name.Contains("<ExposeData>") && m.GetMethodBody() != null &&
+                                 PatchProcessor.ReadMethodBody(m).Any(op => op.Value is MethodInfo called && called == queue));
+        if (lambda == null)
+        {
+            Log.Warning("MPCompat :: Rimesis - could not find the ExposeData load lambda calling RimesisWorldComponent:QueueBrightLordQuest, the load-time quest attempt stays");
+            return;
+        }
+
+        queueBrightLordQuest = MethodInvoker.GetHandler(queue);
+        MpCompat.harmony.Patch(lambda, transpiler: new HarmonyMethod(typeof(Rimesis), nameof(ReplaceLoadTimeQueue)));
+    }
+
+    private static IEnumerable<CodeInstruction> ReplaceLoadTimeQueue(IEnumerable<CodeInstruction> instr, MethodBase baseMethod)
+        => instr.ReplaceMethod(AccessTools.DeclaredMethod(worldComponentType, "QueueBrightLordQuest"),
+            AccessTools.DeclaredMethod(typeof(Rimesis), nameof(QueueBrightLordQuestOutsideMp)),
+            baseMethod, expectedReplacements: 1);
+
+    private static FastInvokeHandler queueBrightLordQuest;
+
+    private static void QueueBrightLordQuestOutsideMp(object component)
+    {
+        if (!MP.IsInMultiplayer)
+            queueBrightLordQuest(component);
     }
 
     private static void SyncScoutRecruitment()
