@@ -80,8 +80,13 @@ namespace Multiplayer.Compat
                 .Prepend(coordinatorType)
                 .SelectMany(AccessTools.GetDeclaredMethods)
                 .Where(m => m.Name.Contains("<MapComponentTick>"));
+            // The DrawPos reads sit in the MapComponentTick closures (MinBy / pairing distance), not in its body, so
+            // the check is over the method and its lambdas together.
+            drawPosReplaced = 0;
             foreach (var method in tickLambdas.Prepend(tick))
                 MpCompat.harmony.Patch(method, transpiler: transpiler);
+            if (drawPosReplaced == 0)
+                Log.Warning("MPCompat :: GiddyUp2MemeGoddessFork - no DrawPos read found in Coordinator.MapComponentTick or its lambdas, mount pairing may read the render position");
         }
 
         private static AccessTools.FieldRef<object, List<Pawn>> monitoredPawnsField;
@@ -97,12 +102,13 @@ namespace Multiplayer.Compat
             return false;
         }
 
+        private static int drawPosReplaced;
+
         private static Vector3 CellPos(Thing thing) => thing.Position.ToVector3Shifted();
 
         private static IEnumerable<CodeInstruction> ReplaceDrawPos(IEnumerable<CodeInstruction> instr, MethodBase original)
         {
             var cellPos = AccessTools.DeclaredMethod(typeof(GiddyUp2MemeGoddessFork), nameof(CellPos));
-            var replaced = 0;
 
             foreach (var ci in instr)
             {
@@ -112,14 +118,11 @@ namespace Multiplayer.Compat
                 {
                     ci.opcode = OpCodes.Call;
                     ci.operand = cellPos;
-                    replaced++;
+                    drawPosReplaced++;
                 }
 
                 yield return ci;
             }
-
-            if (replaced == 0 && original.Name == "MapComponentTick")
-                Log.Warning($"MPCompat :: GiddyUp2MemeGoddessFork - no DrawPos read found in {original.DeclaringType?.Name}:{original.Name}");
         }
     }
 }
