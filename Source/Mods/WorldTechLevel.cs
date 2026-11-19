@@ -61,6 +61,33 @@ namespace Multiplayer.Compat
             MP.RegisterSyncDelegate(type, setLevel.DeclaringType.Name, setLevel.Name);
 
             PatchAddFactionsWindow();
+            PatchQuestRetrySafeguard();
+        }
+
+        // QuestRetrySafeguard (mod 1.2.0): QuestManager.Add's tech-level filter lets a blocked quest through once the
+        // same QuestScriptDef was blocked 5 times within 90000 ticks. The counts live in a static dictionary that is
+        // neither saved nor reset on load, so a client that joined (or a host that reloaded) has none of the counts
+        // the other peers built up - one peer adds the quest, the other drops it. In MP the safeguard never fires:
+        // quests above the world tech level stay blocked on every peer, as before 1.2.0.
+        private static void PatchQuestRetrySafeguard()
+        {
+            var check = AccessTools.DeclaredMethod("WorldTechLevel.QuestRetrySafeguard:Check", [typeof(QuestScriptDef), typeof(bool)]);
+            if (check == null)
+            {
+                Log.Warning("MPCompat :: WorldTechLevel - could not find QuestRetrySafeguard.Check, its per-peer retry counts stay active");
+                return;
+            }
+
+            MpCompat.harmony.Patch(check, prefix: new HarmonyMethod(typeof(WorldTechLevel), nameof(PreRetrySafeguardCheck)));
+        }
+
+        private static bool PreRetrySafeguardCheck(ref bool __result)
+        {
+            if (!MP.IsInMultiplayer)
+                return true;
+
+            __result = true;
+            return false;
         }
 
         // Window_AddFactions (sync-lint ui-sim-call, 0.8.24): raising the world tech level (the synced SetLevel above)
@@ -136,7 +163,7 @@ namespace Multiplayer.Compat
             return false;
         }
 
-        // Window_AddFactions' Confirm body (mod 1.1.6), run on every peer.
+        // Window_AddFactions' Confirm body (mod 1.2.0: hidden factions get no settlements), run on every peer.
         private static void SyncedAddFactions(List<FactionDef> defs)
         {
             if (defs == null)
@@ -161,6 +188,9 @@ namespace Multiplayer.Compat
             var added = Find.FactionManager.AllFactions.Where(f => defs.Contains(f.def)).ToList();
             foreach (var faction in added)
             {
+                if (faction.def.hidden)
+                    continue;
+
                 for (var i = 0; i < Rand.RangeInclusive(3, 7); i++)
                 {
                     var settlement = (Settlement)WorldObjectMaker.MakeWorldObject(WorldObjectDefOf.Settlement);
