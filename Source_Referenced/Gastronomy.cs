@@ -1,8 +1,10 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using CashRegister;
 using Gastronomy.Dining;
 using Gastronomy.Restaurant;
+using Gastronomy.Waiting;
 using HarmonyLib;
 using Multiplayer.API;
 using RimWorld;
@@ -71,6 +73,22 @@ namespace Multiplayer.Compat
             type = typeof(CompCanDineAt);
             MP.RegisterSyncMethod(type, nameof(CompCanDineAt.ToggleDining));
             MP.RegisterSyncMethod(type, nameof(CompCanDineAt.ChangeDeco));
+
+            // Serving probe from the interface (sync-lint ui-write, ISSUES #340): the right-click work-giver menu
+            // (a waiter selected, a dining patron clicked) runs WorkGiver_Serve.HasJobOnThing, which stores the
+            // picked stock item in the saved order ("order.consumable = consumable // Store for JobOnThing").
+            // Order.consumable is read in simulation (RestaurantOrders.AvailableOrdersForCooking via CanBeOrdered,
+            // IsBeingDelivered, Toils_Dining), so the probing peer's order pointed at a different item. In MP
+            // interface the probe's choice is kept aside and the order restored; JobOnThing sees the probed item
+            // only while it builds the job. The ordered job carries the item as its target and JobDriver_Serve
+            // stores it into the order in simulation on every peer.
+            type = typeof(WorkGiver_Serve);
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(type, nameof(WorkGiver_Serve.HasJobOnThing)),
+                prefix: new HarmonyMethod(typeof(Gastronomy), nameof(PreServeHasJob)),
+                finalizer: new HarmonyMethod(typeof(Gastronomy), nameof(FinalizeServeHasJob)));
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(type, nameof(WorkGiver_Serve.JobOnThing)),
+                prefix: new HarmonyMethod(typeof(Gastronomy), nameof(PreServeJobOnThing)),
+                finalizer: new HarmonyMethod(typeof(Gastronomy), nameof(FinalizeServeJobOnThing)));
 
             // Ensure filters always initialized
             MpCompat.harmony.Patch(AccessTools.Constructor(typeof(RestaurantMenu)),
@@ -193,6 +211,82 @@ namespace Multiplayer.Compat
                 if (tab != null)
                     tab.restaurant = __result;
             }
+        }
+
+        private readonly struct ServeProbe
+        {
+            public readonly Order Order;
+            public readonly Thing Consumable;
+
+            public ServeProbe(Order order, Thing consumable)
+            {
+                Order = order;
+                Consumable = consumable;
+            }
+        }
+
+        // The last interface probe's pick, consumed by the JobOnThing that follows it.
+        private static Order probedOrder;
+        private static Thing probedConsumable;
+
+        private static bool InInterface => MP.IsInMultiplayer && MP.InInterface;
+
+        private static void PreServeHasJob(Pawn pawn, Thing t, out ServeProbe __state)
+        {
+            __state = default;
+            if (!InInterface || t is not Pawn patron || pawn == null)
+                return;
+
+            var order = RestaurantUtility.WaiterGetOrderFor(pawn, patron);
+            if (order != null)
+                __state = new ServeProbe(order, order.consumable);
+        }
+
+        private static Exception FinalizeServeHasJob(Exception __exception, ServeProbe __state)
+        {
+            var order = __state.Order;
+            if (order == null)
+                return __exception;
+
+            if (order.consumable != __state.Consumable)
+            {
+                probedOrder = order;
+                probedConsumable = order.consumable;
+                order.consumable = __state.Consumable;
+            }
+            else if (probedOrder == order)
+            {
+                probedOrder = null;
+                probedConsumable = null;
+            }
+
+            return __exception;
+        }
+
+        private static void PreServeJobOnThing(Pawn pawn, Thing t, out ServeProbe __state)
+        {
+            __state = default;
+            if (!InInterface || probedOrder == null || t is not Pawn patron || pawn == null)
+                return;
+
+            var order = RestaurantUtility.WaiterGetOrderFor(pawn, patron);
+            if (order == null || order != probedOrder)
+                return;
+
+            __state = new ServeProbe(order, order.consumable);
+            order.consumable = probedConsumable;
+        }
+
+        private static Exception FinalizeServeJobOnThing(Exception __exception, ServeProbe __state)
+        {
+            if (__state.Order != null)
+            {
+                __state.Order.consumable = __state.Consumable;
+                probedOrder = null;
+                probedConsumable = null;
+            }
+
+            return __exception;
         }
 
         private static bool PreSetRestaurant(object newRestaurant)
