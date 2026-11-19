@@ -36,6 +36,20 @@ namespace Multiplayer.Compat
             }
 
             MpCompat.RegisterLambdaDelegate(type, "Postfix", 1);
+
+            // Solicitation cooldown: WorkGiver_Solicit.JobOnThing calls RoomServiceUtility.MarkAttempted, which puts
+            // the guest on a 300-tick cooldown on the colonist's bed (CompSolicitationBed.cooldownUntilTick, saved, read
+            // by CanSolicit in work scanning). Vanilla's FloatMenuOptionProvider_WorkGivers calls JobOnThing while
+            // building the right-click menu, so the right-clicking peer alone set the cooldown and its work scan skipped
+            // that guest for 300 ticks. Not marked in the interface: a menu probe sets nothing, and an ordered job
+            // (synced TryTakeOrderedJob) leaves no cooldown on any peer, as the job is made only on the clicking one.
+            var markAttempted = AccessTools.DeclaredMethod("HospitalityRoomService.RoomServiceUtility:MarkAttempted");
+            if (markAttempted == null)
+                Log.Warning("MPCompat :: HospitalityRoomService - could not find RoomServiceUtility.MarkAttempted, the float menu keeps setting the solicitation cooldown on one peer");
+            else
+                MpCompat.harmony.Patch(markAttempted, prefix: new HarmonyMethod(typeof(HospitalityRoomService), nameof(SkipInInterface)));
         }
+
+        private static bool SkipInInterface() => !MP.IsInMultiplayer || !MP.InInterface;
     }
 }
