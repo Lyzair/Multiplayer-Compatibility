@@ -1,5 +1,12 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using Multiplayer.API;
+using RimWorld;
+using RimWorld.Planet;
 using Verse;
 
 namespace Multiplayer.Compat
@@ -52,6 +59,120 @@ namespace Multiplayer.Compat
             }
 
             MP.RegisterSyncDelegate(type, setLevel.DeclaringType.Name, setLevel.Name);
+
+            PatchAddFactionsWindow();
+        }
+
+        // Window_AddFactions (sync-lint ui-sim-call, 0.8.24): raising the world tech level (the synced SetLevel above)
+        // calls Window_AddFactions.OpenIfAnyAvailable, so the window opened on every peer, and its Confirm button ran
+        // FactionGenerator.CreateFactionAndAddToManager, settlement generation (Rand, TileFinder) and
+        // Find.WorldObjects.Add inline in DoWindowContents - new factions and settlements on the clicking peer only.
+        // The window now opens for the player who changed the level only, and Confirm sends SyncedAddFactions with the
+        // chosen defs, which runs the same generation on every peer.
+        private static AccessTools.FieldRef<object, FactionDef[]> addFactionsDefs;
+        private static AccessTools.FieldRef<object, bool[]> addFactionsSelected;
+
+        private static void PatchAddFactionsWindow()
+        {
+            var window = AccessTools.TypeByName("WorldTechLevel.Window_AddFactions");
+            var open = window == null ? null : AccessTools.DeclaredMethod(window, "OpenIfAnyAvailable");
+            var draw = window == null ? null : AccessTools.DeclaredMethod(window, "DoWindowContents");
+            if (open == null || draw == null)
+            {
+                Log.Warning("MPCompat :: WorldTechLevel - could not find Window_AddFactions.OpenIfAnyAvailable/DoWindowContents, adding factions stays unsynced");
+                return;
+            }
+
+            addFactionsDefs = AccessTools.FieldRefAccess<FactionDef[]>(window, "_factions");
+            addFactionsSelected = AccessTools.FieldRefAccess<bool[]>(window, "_selected");
+            MP.RegisterSyncMethod(typeof(WorldTechLevel), nameof(SyncedAddFactions));
+            MpCompat.harmony.Patch(open, prefix: new HarmonyMethod(typeof(WorldTechLevel), nameof(PreOpenIfAnyAvailable)));
+            MpCompat.harmony.Patch(draw, transpiler: new HarmonyMethod(typeof(WorldTechLevel), nameof(TranspileAddFactionsWindow)));
+        }
+
+        // SetLevel runs as a synced command on every peer; only its issuer gets the window.
+        private static bool PreOpenIfAnyAvailable()
+            => !MP.IsInMultiplayer || !MP.IsExecutingSyncCommand || MP.IsExecutingSyncCommandIssuedBySelf;
+
+        private static IEnumerable<CodeInstruction> TranspileAddFactionsWindow(IEnumerable<CodeInstruction> instr, MethodBase baseMethod)
+        {
+            var gate = AccessTools.DeclaredMethod(typeof(WorldTechLevel), nameof(ConfirmClicked));
+            var replaced = 0;
+
+            foreach (var ci in instr)
+            {
+                yield return ci;
+
+                // The Confirm button: LunarFramework.GUI.LunarGUI.Button(LayoutRect, string) -> bool (Lunar component, not referenced).
+                if ((ci.opcode == OpCodes.Call || ci.opcode == OpCodes.Callvirt) && ci.operand is MethodInfo { Name: "Button" } method
+                    && method.DeclaringType?.Name == "LunarGUI" && method.ReturnType == typeof(bool))
+                {
+                    yield return new CodeInstruction(OpCodes.Ldarg_0);
+                    yield return new CodeInstruction(OpCodes.Call, gate);
+                    replaced++;
+                }
+            }
+
+            if (replaced != 1)
+                Log.Warning($"MPCompat :: WorldTechLevel - expected one LunarGUI.Button call in {baseMethod.DeclaringType?.FullName}:{baseMethod.Name}, patched {replaced}");
+        }
+
+        private static bool ConfirmClicked(bool clicked, Window window)
+        {
+            if (!clicked || !MP.IsInMultiplayer)
+                return clicked;
+
+            var defs = addFactionsDefs(window);
+            var selected = addFactionsSelected(window);
+            var chosen = new List<FactionDef>();
+            for (var i = 0; i < defs.Length && i < selected.Length; i++)
+            {
+                if (selected[i])
+                    chosen.Add(defs[i]);
+            }
+
+            SyncedAddFactions(chosen);
+            window.Close();
+            return false;
+        }
+
+        // Window_AddFactions' Confirm body (mod 1.1.6), run on every peer.
+        private static void SyncedAddFactions(List<FactionDef> defs)
+        {
+            if (defs == null)
+                return;
+
+            foreach (var def in defs)
+            {
+                try
+                {
+                    if (def != null)
+                        FactionGenerator.CreateFactionAndAddToManager(def);
+                }
+                catch (Exception e)
+                {
+                    Log.Error($"MPCompat :: WorldTechLevel - error while generating faction of type {def}: {e}");
+                    Messages.Message("WorldTechLevel.AddFactions.Error".Translate(def?.LabelCap ?? "?"), MessageTypeDefOf.RejectInput, false);
+                }
+            }
+
+            Find.IdeoManager.SortIdeos();
+
+            var added = Find.FactionManager.AllFactions.Where(f => defs.Contains(f.def)).ToList();
+            foreach (var faction in added)
+            {
+                for (var i = 0; i < Rand.RangeInclusive(3, 7); i++)
+                {
+                    var settlement = (Settlement)WorldObjectMaker.MakeWorldObject(WorldObjectDefOf.Settlement);
+                    settlement.SetFaction(faction);
+                    settlement.Tile = TileFinder.RandomSettlementTileFor(faction);
+                    settlement.Name = SettlementNameGenerator.GenerateSettlementName(settlement);
+                    Find.WorldObjects.Add(settlement);
+                }
+            }
+
+            if (added.Any())
+                Messages.Message("WorldTechLevel.AddFactions.Success".Translate(added.Count), MessageTypeDefOf.NeutralEvent, false);
         }
     }
 }
