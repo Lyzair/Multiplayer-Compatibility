@@ -31,6 +31,7 @@ Better ground-penetrating scanner | [![url][steam]](https://steamcommunity.com/s
 Biotech Expansion - Mythic | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2883216840) [![url][repo]](https://github.com/Lennoxite/bte-mythic)
 Biotech Mech Stuff Elongated - Mechanoid Upgrades V2 | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2926928394) 
 Blueprints | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=708455313) [![url][repo]](https://github.com/fluffy-mods/Blueprints)
+Build From Inventory - Continued | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=3534185281)
 Cash Register | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2506046833) [![url][repo]](https://github.com/OrionFive/CashRegister)
 Choice Of Psycasts | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2293460251) 
 Cleaning Area | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=870089952) 
