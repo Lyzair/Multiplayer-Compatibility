@@ -334,6 +334,7 @@ namespace Multiplayer.Compat
         private static FastInvokeHandler processStackAddProcessMethod;
         private static FastInvokeHandler processStackNotifyProcessChangeMethod;
         private static AccessTools.FieldRef<object, IList> processStackProcessesField;
+        private static AccessTools.FieldRef<object, object> processStackCurrentProcessField;
         // ProcessUtility
         private static AccessTools.FieldRef<IDictionary> processUtilityClipboardField;
 
@@ -387,6 +388,15 @@ namespace Multiplayer.Compat
             processStackProcessesField = AccessTools.FieldRefAccess<IList>(type, "processes");
             MpCompat.harmony.Patch(AccessTools.DeclaredMethod(type, "Reorder"),
                 prefix: new HarmonyMethod(PreProcessStackReorder));
+            // FirstCanDo latches the first ShouldDoNow process into the saved currentProcess when it is null.
+            // The selection overlay, ITab_Processor and the inspect string read it at frame time on one peer,
+            // while the tick latches it at its own slot (after hoppers/stock counts moved), so peers could
+            // start different processes (sync-lint ui-write, ISSUES #303). In MP interface code the getter
+            // still returns the first doable process, but the postfix drops the latch again.
+            processStackCurrentProcessField = AccessTools.FieldRefAccess<object>(type, "currentProcess");
+            MpCompat.harmony.Patch(AccessTools.DeclaredPropertyGetter(type, "FirstCanDo"),
+                prefix: new HarmonyMethod(PreProcessStackFirstCanDo),
+                postfix: new HarmonyMethod(PostProcessStackFirstCanDo));
             // It's not easily possible to sync ProcessStack since it has no reference to its parent.
             // Its children do have reference to its parent, but it may have no children at the time,
             // so we need to transform the target to properly handle it.
@@ -450,6 +460,15 @@ namespace Multiplayer.Compat
             var index = ___processes.IndexOf(process);
             var num = Mathf.Clamp(offset + index, 0, ___processes.Count - 1);
             offset = num - index;
+        }
+
+        private static void PreProcessStackFirstCanDo(object __instance, out bool __state)
+            => __state = MP.IsInMultiplayer && MP.InInterface && processStackCurrentProcessField(__instance) == null;
+
+        private static void PostProcessStackFirstCanDo(object __instance, bool __state)
+        {
+            if (__state)
+                processStackCurrentProcessField(__instance) = null;
         }
 
         private static bool PrePasteProcessesGizmo(ThingComp __instance)
