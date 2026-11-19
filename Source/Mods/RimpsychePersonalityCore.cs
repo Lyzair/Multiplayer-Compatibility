@@ -2,9 +2,11 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using Multiplayer.API;
 using RimWorld;
+using UnityEngine;
 using Verse;
 
 namespace Multiplayer.Compat;
@@ -35,6 +37,27 @@ public class RimpsychePersonalityCore
     private static FieldInfo interestListField;
 
     private static Type prefEntryType;
+
+    // #293: lazy generation from interface reads
+    private static Type sexualityTrackerType;
+    private static ConstructorInfo sexualityTrackerConstructor;
+    private static MethodInfo sexualityInitializeMethod;
+    private static MethodInfo getPreferenceRawMethod;
+    private static readonly ConditionalWeakTable<object, object> interfaceSexuality = new();
+
+    // #292: preference editors work on a copy, committed through the synced SetPreference
+    private static MethodInfo setPreferenceMethod;
+    private static Type prefEntryListType;
+    private static Pawn editingPawn;
+    private static readonly Dictionary<(object tracker, string defName), PreferenceEdit> preferenceEdits = new();
+
+    private class PreferenceEdit
+    {
+        public object tracker;
+        public Def def;
+        public IList working;
+        public IList sent;
+    }
     private static ConstructorInfo prefEntryConstructor;
     private static AccessTools.FieldRef<object, string> prefEntryStringKeyField;
     private static AccessTools.FieldRef<object, int> prefEntryIntKeyField;
@@ -48,7 +71,7 @@ public class RimpsychePersonalityCore
         var compPsycheType = AccessTools.TypeByName("Maux36.RimPsyche.CompPsyche");
         var personalityTrackerType = AccessTools.TypeByName("Maux36.RimPsyche.Pawn_PersonalityTracker");
         var interestTrackerType = AccessTools.TypeByName("Maux36.RimPsyche.Pawn_InterestTracker");
-        var sexualityTrackerType = AccessTools.TypeByName("Maux36.RimPsyche.Pawn_SexualityTracker");
+        sexualityTrackerType = AccessTools.TypeByName("Maux36.RimPsyche.Pawn_SexualityTracker");
         interestType = AccessTools.TypeByName("Maux36.RimPsyche.Interest");
         prefEntryType = AccessTools.TypeByName("Maux36.RimPsyche.PrefEntry");
 
@@ -118,6 +141,212 @@ public class RimpsychePersonalityCore
         else
             MpCompat.harmony.Patch(dirtyTraitCache,
                 postfix: new HarmonyMethod(typeof(RimpsychePersonalityCore), nameof(PostDirtyTraitCache)));
+
+        PatchInterfaceGeneration(compPsycheType);
+        PatchPreferenceEditors();
+    }
+
+    // CompPsyche.Sexuality creates and initializes a missing tracker (Initialize rolls kinsey, attraction and sex drive
+    // with Verse.Rand) and validates a flagged one on read; Pawn_SexualityTracker.GetPreference runs the def worker's
+    // TryGenerate (Rand) for a preference not generated yet and stores it. Read first by the interface (Word of Love
+    // targeting, psyche card, tooltips, the edit popup), the reading peer alone rolled and kept the values (ISSUES
+    // #293). In MP interface code neither generates nor stores: a missing tracker is answered with a throwaway one that
+    // is never stored, a flagged one is returned unvalidated (#282 validates in simulation right away) and a missing
+    // preference reads as none. Simulation reads generate on every peer alike.
+    private static void PatchInterfaceGeneration(Type compPsycheType)
+    {
+        sexualityTrackerConstructor = AccessTools.DeclaredConstructor(sexualityTrackerType, [typeof(Pawn), compPsycheType]);
+        sexualityInitializeMethod = AccessTools.DeclaredMethod(sexualityTrackerType, "Initialize", [typeof(bool), typeof(bool)]);
+        if (sexualityGetter == null || compPsycheSexualityField == null || sexualityShouldValidateField == null ||
+            sexualityTrackerConstructor == null || sexualityInitializeMethod == null)
+            Log.Warning("MPCompat :: Rimpsyche - could not find CompPsyche.Sexuality or the Pawn_SexualityTracker constructor/Initialize, the interface can still generate a pawn's sexuality");
+        else
+            MpCompat.harmony.Patch(sexualityGetter,
+                prefix: new HarmonyMethod(typeof(RimpsychePersonalityCore), nameof(PreSexualityGetter)));
+
+        if (prefEntryType == null)
+            return;
+
+        var getPreference = AccessTools.DeclaredMethod(sexualityTrackerType, "GetPreference");
+        getPreferenceRawMethod = AccessTools.DeclaredMethod(sexualityTrackerType, "GetPreferenceRaw");
+        if (getPreference == null || getPreferenceRawMethod == null)
+            Log.Warning("MPCompat :: Rimpsyche - could not find Pawn_SexualityTracker.GetPreference/GetPreferenceRaw, the interface can still generate preferences");
+        else
+            MpCompat.harmony.Patch(getPreference,
+                prefix: new HarmonyMethod(typeof(RimpsychePersonalityCore), nameof(PreGetPreference)));
+    }
+
+    private static bool PreSexualityGetter(ThingComp __instance, ref object __result)
+    {
+        if (!MP.IsInMultiplayer || !MP.InInterface)
+            return true;
+
+        var sexuality = compPsycheSexualityField.GetValue(__instance);
+        if (sexuality != null)
+        {
+            if (!(bool)sexualityShouldValidateField.GetValue(sexuality))
+                return true;
+            __result = sexuality;
+            return false;
+        }
+
+        __result = interfaceSexuality.GetValue(__instance, CreateInterfaceSexuality);
+        return false;
+    }
+
+    private static object CreateInterfaceSexuality(object comp)
+    {
+        var tracker = sexualityTrackerConstructor.Invoke([((ThingComp)comp).parent as Pawn, comp]);
+        Rand.PushState();
+        try
+        {
+            sexualityInitializeMethod.Invoke(tracker, [false, true]);
+        }
+        finally
+        {
+            Rand.PopState();
+        }
+
+        return tracker;
+    }
+
+    private static bool PreGetPreference(object __instance, object __0, ref object __result)
+    {
+        if (!MP.IsInMultiplayer || !MP.InInterface || __0 is not Def prefDef)
+            return true;
+
+        var stored = (IDictionary)getPreferenceRawMethod.Invoke(__instance, Array.Empty<object>());
+        var live = stored != null && stored.Contains(prefDef.defName) ? stored[prefDef.defName] as IList : null;
+
+        if (editingPawn != null && live != null && sexualityTrackerPawnField(__instance) == editingPawn)
+        {
+            var key = (__instance, prefDef.defName);
+            if (!preferenceEdits.TryGetValue(key, out var edit))
+                preferenceEdits[key] = edit = new PreferenceEdit { tracker = __instance, def = prefDef, working = ClonePrefList(live), sent = ClonePrefList(live) };
+            __result = edit.working;
+            return false;
+        }
+
+        if (live != null)
+            return true;
+
+        __result = null;
+        return false;
+    }
+
+    // PsycheEditPopup draws each active PreferenceDef's worker.DrawEditor with the popup's edit flag (editMode from the
+    // bio-tab button, or dev mode). The editors (sliders, float-menu options) write the PrefEntry list GetPreference
+    // returns - the pawn's live, saved list - so only the editing peer changed it; SetPreference is synced but never
+    // called (ISSUES #292). In MP an editing DrawEditor gets a working copy from GetPreference; the popup sends a
+    // changed copy through SetPreference once the mouse is released (slider drags send once) and when it closes.
+    private static void PatchPreferenceEditors()
+    {
+        var workerType = AccessTools.TypeByName("Maux36.RimPsyche.PreferenceWorker");
+        var popupType = AccessTools.TypeByName("Maux36.RimPsyche.PsycheEditPopup");
+        setPreferenceMethod = AccessTools.DeclaredMethod(sexualityTrackerType, "SetPreference");
+        var doWindowContents = popupType == null ? null : AccessTools.DeclaredMethod(popupType, "DoWindowContents");
+        var preOpen = popupType == null ? null : AccessTools.DeclaredMethod(popupType, "PreOpen");
+        var postClose = popupType == null ? null : AccessTools.DeclaredMethod(popupType, "PostClose");
+        if (workerType == null || prefEntryType == null || getPreferenceRawMethod == null || setPreferenceMethod == null ||
+            doWindowContents == null || preOpen == null || postClose == null)
+        {
+            Log.Warning("MPCompat :: Rimpsyche - could not find PreferenceWorker/PsycheEditPopup members, preference edits stay local");
+            return;
+        }
+
+        prefEntryListType = typeof(List<>).MakeGenericType(prefEntryType);
+
+        var patched = 0;
+        foreach (var type in GenTypes.AllSubclassesNonAbstract(workerType))
+        {
+            var drawEditor = AccessTools.DeclaredMethod(type, "DrawEditor");
+            if (drawEditor == null)
+                continue;
+            MpCompat.harmony.Patch(drawEditor,
+                prefix: new HarmonyMethod(typeof(RimpsychePersonalityCore), nameof(PreDrawEditor)),
+                finalizer: new HarmonyMethod(typeof(RimpsychePersonalityCore), nameof(DrawEditorFinalizer)));
+            patched++;
+        }
+
+        if (patched == 0)
+            Log.Warning("MPCompat :: Rimpsyche - no PreferenceWorker.DrawEditor found, preference edits stay local");
+
+        MpCompat.harmony.Patch(preOpen,
+            prefix: new HarmonyMethod(typeof(RimpsychePersonalityCore), nameof(ClearPreferenceEdits)));
+        MpCompat.harmony.Patch(doWindowContents,
+            postfix: new HarmonyMethod(typeof(RimpsychePersonalityCore), nameof(PostPopupContents)));
+        MpCompat.harmony.Patch(postClose,
+            prefix: new HarmonyMethod(typeof(RimpsychePersonalityCore), nameof(PrePopupClose)));
+    }
+
+    private static void PreDrawEditor(Pawn __1, bool __2, out Pawn __state)
+    {
+        __state = editingPawn;
+        if (MP.IsInMultiplayer && __2)
+            editingPawn = __1;
+    }
+
+    private static Exception DrawEditorFinalizer(Exception __exception, Pawn __state)
+    {
+        editingPawn = __state;
+        return __exception;
+    }
+
+    private static void ClearPreferenceEdits() => preferenceEdits.Clear();
+
+    private static void PostPopupContents()
+    {
+        if (preferenceEdits.Count > 0 && MP.IsInMultiplayer && !Input.GetMouseButton(0))
+            SendPreferenceEdits();
+    }
+
+    private static void PrePopupClose()
+    {
+        if (preferenceEdits.Count > 0 && MP.IsInMultiplayer)
+            SendPreferenceEdits();
+        preferenceEdits.Clear();
+    }
+
+    private static void SendPreferenceEdits()
+    {
+        foreach (var edit in preferenceEdits.Values)
+        {
+            if (PrefListsEqual(edit.working, edit.sent))
+                continue;
+            edit.sent = ClonePrefList(edit.working);
+            setPreferenceMethod.Invoke(edit.tracker, [edit.def, ClonePrefList(edit.working)]);
+        }
+    }
+
+    private static IList ClonePrefList(IList source)
+    {
+        var list = (IList)Activator.CreateInstance(prefEntryListType);
+        foreach (var entry in source)
+        {
+            var copy = prefEntryConstructor.Invoke(Array.Empty<object>());
+            prefEntryStringKeyField(copy) = prefEntryStringKeyField(entry);
+            prefEntryIntKeyField(copy) = prefEntryIntKeyField(entry);
+            prefEntryTargetField(copy) = prefEntryTargetField(entry);
+            prefEntryImportanceField(copy) = prefEntryImportanceField(entry);
+            list.Add(copy);
+        }
+
+        return list;
+    }
+
+    private static bool PrefListsEqual(IList a, IList b)
+    {
+        if (a.Count != b.Count)
+            return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            object x = a[i], y = b[i];
+            if (prefEntryStringKeyField(x) != prefEntryStringKeyField(y) || prefEntryIntKeyField(x) != prefEntryIntKeyField(y) ||
+                prefEntryTargetField(x) != prefEntryTargetField(y) || prefEntryImportanceField(x) != prefEntryImportanceField(y))
+                return false;
+        }
+
+        return true;
     }
 
     private static void PostDirtyTraitCache(object __instance)
