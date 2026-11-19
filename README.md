@@ -54,6 +54,7 @@ Eccentric Tech - Fusion Power | [![url][steam]](https://steamcommunity.com/share
 Enhanced Vat Learning | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2908453851) [![url][repo]](https://github.com/SmArtKar/EnhancedVatLearning)
 Extended Bioengineering for VFE Insectoids | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2706534548) 
 Fertile Fields | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2012735237) 
+Fluffy Breakdowns (1.6 Update) | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2584064444) [![url][repo]](https://github.com/TheEyeOfBrows/FluffyBreakdowns)
 Follow Me | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=715759739) [![url][repo]](https://github.com/fluffy-mods/FollowMe)
 Gastronomy | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2279786905) [![url][repo]](https://github.com/OrionFive/Gastronomy)
 Gene Ripper | [![url][steam]](https://steamcommunity.com/sharedfiles/filedetails/?id=2885485814) 
