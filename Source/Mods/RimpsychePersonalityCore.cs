@@ -143,6 +143,7 @@ public class RimpsychePersonalityCore
                 postfix: new HarmonyMethod(typeof(RimpsychePersonalityCore), nameof(PostDirtyTraitCache)));
 
         PatchInterfaceGeneration(compPsycheType);
+        PatchPersonalityInterestGeneration(compPsycheType, personalityTrackerType, interestTrackerType);
         PatchPreferenceEditors();
     }
 
@@ -201,6 +202,77 @@ public class RimpsychePersonalityCore
         try
         {
             sexualityInitializeMethod.Invoke(tracker, [false, true]);
+        }
+        finally
+        {
+            Rand.PopState();
+        }
+
+        return tracker;
+    }
+
+    // CompPsyche.Personality and .Interests have the same shape: nothing creates them at pawn generation, the first
+    // read creates the tracker and Initialize() rolls the facets (Rand.Range/Gaussian) and interest scores (Rand.Range,
+    // from the personality). A pawn first read by the interface (psyche tab, edit popup, tooltips, social cards of a
+    // visitor, quest or trade pawn simulation has not evaluated yet) got its personality and interests from that
+    // peer's interface Rand and kept them; the other peers rolled them later in simulation, so thoughts, opinions and
+    // interaction outcomes diverged (sync-lint ui-state, low confidence). Answered like Sexuality (#293): in MP
+    // interface code a missing tracker is a throwaway one, never stored; edits go through the synced setters, whose
+    // tracker sync worker resolves the pawn's real (simulation-created) tracker.
+    private static FieldInfo compPsychePersonalityField;
+    private static FieldInfo compPsycheInterestsField;
+    private static ConstructorInfo personalityTrackerConstructor;
+    private static ConstructorInfo interestTrackerConstructor;
+    private static MethodInfo interestInitializeMethod;
+    private static readonly ConditionalWeakTable<object, object> interfacePersonality = new();
+    private static readonly ConditionalWeakTable<object, object> interfaceInterests = new();
+
+    private static void PatchPersonalityInterestGeneration(Type compPsycheType, Type personalityTrackerType, Type interestTrackerType)
+    {
+        compPsychePersonalityField = AccessTools.DeclaredField(compPsycheType, "personality");
+        compPsycheInterestsField = AccessTools.DeclaredField(compPsycheType, "interests");
+        personalityTrackerConstructor = AccessTools.DeclaredConstructor(personalityTrackerType, [typeof(Pawn), compPsycheType]);
+        interestTrackerConstructor = AccessTools.DeclaredConstructor(interestTrackerType, [typeof(Pawn), compPsycheType]);
+        interestInitializeMethod = AccessTools.DeclaredMethod(interestTrackerType, "Initialize");
+
+        if (personalityGetter == null || compPsychePersonalityField == null || personalityTrackerConstructor == null || personalityInitializeMethod == null)
+            Log.Warning("MPCompat :: Rimpsyche - could not find CompPsyche.Personality or the Pawn_PersonalityTracker constructor/Initialize, the interface can still generate a pawn's personality");
+        else
+            MpCompat.harmony.Patch(personalityGetter,
+                prefix: new HarmonyMethod(typeof(RimpsychePersonalityCore), nameof(PrePersonalityGetter)));
+
+        if (interestsGetter == null || compPsycheInterestsField == null || interestTrackerConstructor == null || interestInitializeMethod == null)
+            Log.Warning("MPCompat :: Rimpsyche - could not find CompPsyche.Interests or the Pawn_InterestTracker constructor/Initialize, the interface can still generate a pawn's interests");
+        else
+            MpCompat.harmony.Patch(interestsGetter,
+                prefix: new HarmonyMethod(typeof(RimpsychePersonalityCore), nameof(PreInterestsGetter)));
+    }
+
+    private static bool PrePersonalityGetter(ThingComp __instance, ref object __result)
+    {
+        if (!MP.IsInMultiplayer || !MP.InInterface || compPsychePersonalityField.GetValue(__instance) != null)
+            return true;
+
+        __result = interfacePersonality.GetValue(__instance, comp => CreateInterfaceTracker(comp, personalityTrackerConstructor, personalityInitializeMethod));
+        return false;
+    }
+
+    private static bool PreInterestsGetter(ThingComp __instance, ref object __result)
+    {
+        if (!MP.IsInMultiplayer || !MP.InInterface || compPsycheInterestsField.GetValue(__instance) != null)
+            return true;
+
+        __result = interfaceInterests.GetValue(__instance, comp => CreateInterfaceTracker(comp, interestTrackerConstructor, interestInitializeMethod));
+        return false;
+    }
+
+    private static object CreateInterfaceTracker(object comp, ConstructorInfo constructor, MethodInfo initialize)
+    {
+        var tracker = constructor.Invoke([((ThingComp)comp).parent as Pawn, comp]);
+        Rand.PushState();
+        try
+        {
+            initialize.Invoke(tracker, [null]);
         }
         finally
         {
