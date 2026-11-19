@@ -88,7 +88,63 @@ namespace Multiplayer.Compat
             }
 
             #endregion
+
+            #region Tantrum ritual wealth baseline (ISSUES #382)
+
+            {
+                // RitualOutcomeComp_Tantrum.GetQualityFactor stores the map's building wealth in the saved
+                // RitualOutcomeComp_TantrumData.colonyWealthBefore. Only Dialog_BeginRitual's quality prediction calls it
+                // (interface, frame time, only on peers drawing the dialog), while the outcome worker reads the value in
+                // simulation. In MP the interface write is undone, and the baseline is taken when the ritual starts
+                // (RitualBehaviorWorker.TryExecuteOn, run by the synced start on every peer).
+                var compType = AccessTools.TypeByName("AlphaMemes.RitualOutcomeComp_Tantrum");
+                tantrumDataType = AccessTools.TypeByName("AlphaMemes.RitualOutcomeComp_TantrumData");
+                var getQuality = AccessTools.DeclaredMethod(compType, "GetQualityFactor");
+                var execute = AccessTools.DeclaredMethod(typeof(RitualBehaviorWorker), nameof(RitualBehaviorWorker.TryExecuteOn));
+                if (getQuality == null || tantrumDataType == null || execute == null)
+                    Log.Warning("MPCompat :: AlphaMemes - could not find RitualOutcomeComp_Tantrum.GetQualityFactor/RitualOutcomeComp_TantrumData, tantrum wealth baseline stays per peer");
+                else
+                {
+                    tantrumWealthBeforeField = AccessTools.FieldRefAccess<float>(tantrumDataType, "colonyWealthBefore");
+                    MpCompat.harmony.Patch(getQuality,
+                        prefix: new HarmonyMethod(typeof(AlphaMemes), nameof(PreTantrumQualityFactor)),
+                        postfix: new HarmonyMethod(typeof(AlphaMemes), nameof(PostTantrumQualityFactor)));
+                    MpCompat.harmony.Patch(execute, postfix: new HarmonyMethod(typeof(AlphaMemes), nameof(PostRitualExecuteTantrumBaseline)));
+                }
+            }
+
+            #endregion
         }
+
+        #region Tantrum ritual wealth baseline
+
+        private static Type tantrumDataType;
+        private static AccessTools.FieldRef<object, float> tantrumWealthBeforeField;
+
+        private static void PreTantrumQualityFactor(RitualOutcomeComp_Data data, out float __state)
+            => __state = data != null && tantrumDataType.IsInstanceOfType(data) ? tantrumWealthBeforeField(data) : 0f;
+
+        private static void PostTantrumQualityFactor(RitualOutcomeComp_Data data, float __state)
+        {
+            if (MP.IsInMultiplayer && MP.InInterface && data != null && tantrumDataType.IsInstanceOfType(data))
+                tantrumWealthBeforeField(data) = __state;
+        }
+
+        private static void PostRitualExecuteTantrumBaseline(TargetInfo target, Precept_Ritual ritual)
+        {
+            if (!MP.IsInMultiplayer || target.Map == null)
+                return;
+            var datas = ritual?.outcomeEffect?.compDatas;
+            if (datas == null)
+                return;
+            foreach (var data in datas)
+            {
+                if (data != null && tantrumDataType.IsInstanceOfType(data))
+                    tantrumWealthBeforeField(data) = target.Map.wealthWatcher.WealthBuildings;
+            }
+        }
+
+        #endregion
 
         private static void LatePatch()
         {
