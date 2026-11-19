@@ -1,3 +1,5 @@
+using HarmonyLib;
+using Multiplayer.API;
 using Verse;
 
 namespace Multiplayer.Compat
@@ -28,6 +30,24 @@ namespace Multiplayer.Compat
     public class CulinaryCraft
     {
         public CulinaryCraft(ModContentPack mod)
-            => PatchingUtilities.PatchSystemRand("CulinaryCraft.CulinaryGeneratedMealUtility:TryAssignGeneratedProfile");
+        {
+            PatchingUtilities.PatchSystemRand("CulinaryCraft.CulinaryGeneratedMealUtility:TryAssignGeneratedProfile");
+
+            // Ingredient selection snapshot (sync-lint proof ui-state): the mod's prefix on
+            // WorkGiver_DoBill.TryFindBestBillIngredientsInSet_AllowMix ends in CulinarySelectionCache.Record, which
+            // stores the chosen slots' flavour traits under the bill's load id and the ingredient signature (saved
+            // TraitsByKey, cleared at 1024 entries). Vanilla's right-click menu (FloatMenuOptionProvider_WorkGivers)
+            // runs JobOnThing -> ingredient search in the interface, so the right-clicking peer alone stored an
+            // entry, and the meal made from an ordered bill job took that snapshot there while every other peer fell
+            // back to CalculateFallbackForMultiSlot - different flavour traits on the same meal. Not recorded in the
+            // interface: every peer then calculates the ordered meal the same way.
+            var record = AccessTools.DeclaredMethod("CulinaryCraft.CulinarySelectionCache:Record");
+            if (record == null)
+                Log.Warning("MPCompat :: CulinaryCraft - could not find CulinarySelectionCache.Record, the float menu keeps storing ingredient snapshots on one peer");
+            else
+                MpCompat.harmony.Patch(record, prefix: new HarmonyMethod(typeof(CulinaryCraft), nameof(SkipInInterface)));
+        }
+
+        private static bool SkipInInterface() => !MP.IsInMultiplayer || !MP.InInterface;
     }
 }
