@@ -4,9 +4,11 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Xml;
 using HarmonyLib;
 using Multiplayer.API;
 using RimWorld;
+using UnityEngine;
 using Verse;
 
 namespace Multiplayer.Compat;
@@ -92,6 +94,7 @@ public class ElosthsMacromanagement
                      nameof(SyncedCancelResuming), nameof(SyncedOrderRemovalSpec), nameof(SyncedCancelRemovalSpec),
                      nameof(SyncedOrderRemovalContext), nameof(SyncedCancelRemovalContext), nameof(SyncedCancelAdding),
                      nameof(SyncedExecuteSpec), nameof(SyncedExecuteContext), nameof(SyncedReconstructQueue),
+                     nameof(SyncedSetSpec), nameof(SyncedSetMoralGuideContext),
                  })
             MP.RegisterSyncMethod(typeof(ElosthsMacromanagement), name);
 
@@ -137,6 +140,7 @@ public class ElosthsMacromanagement
             PatchSpecOrder(guiExecuteContextMethod, nameof(PreGuiExecuteContext));
 
             PatchRitualDialogs(unavailableSubMods);
+            PatchSpecEdits(specType, unavailableSubMods);
         });
 
         void PatchSpecOrder(MethodBase method, string prefixName)
@@ -192,6 +196,251 @@ public class ElosthsMacromanagement
             return;
         foreach (var comp in dialog.outcome.comps)
             comp.Notify_AssignmentsChanged(dialog.assignments, dialog.ritual.outcomeEffect.DataForComp(comp));
+    }
+
+    // Task settings (sync-lint proof ui-state): every task GUI writes its LIVE spec straight from OnGUI and from float-menu
+    // and dialog callbacks - filter lists, flags, thresholds, goal (resource, amount), permit - and the moral-guide GUI
+    // writes its context's ideo, convertee and ideo filter. Task.Execute reads them in the tick, so the clicking peer
+    // designated, hunted, converted with other settings than everyone else. All of that runs inside the UI root's OnGUI
+    // while a Macromanagement window is open: each input event snapshots the specs' scribed state (and the moral-guide
+    // contexts) before and compares after; a changed spec is restored on this peer and its new scribed state sent as one
+    // synced call that loads it into the spec on every peer (nested exposables such as the goal are loaded in place, so
+    // the open goal widgets keep editing the live goal).
+    private static Assembly modAssembly;
+    private static Type tasksMonitorType;
+    private static Type moralGuideSpecType;
+    private static AccessTools.FieldRef<object, Ideo> moralGuideIdeoField;
+    private static AccessTools.FieldRef<object, Pawn> moralGuideConverteeField;
+    private static AccessTools.FieldRef<object, bool> moralGuideFilterModeField;
+    private static AccessTools.FieldRef<object, List<Ideo>> moralGuideFilterListField;
+
+    private static readonly List<(object spec, string xml)> snapshotSpecs = new();
+    private static readonly List<(object spec, object context, Ideo ideo, Pawn convertee, bool filterMode, List<Ideo> filterList, List<Ideo> filterItems)> snapshotContexts = new();
+    private static bool snapshotTaken;
+
+    private static void PatchSpecEdits(Type specType, HashSet<string> unavailableSubMods)
+    {
+        modAssembly = specType.Assembly;
+        tasksMonitorType = AccessTools.TypeByName("Elosth.Macromanagement.Window_TasksMonitor");
+
+        var moralSpec = AccessTools.TypeByName("Elosth.Macromanagement.UseMoralGuideAbilities.Spec");
+        var moralContext = AccessTools.TypeByName("Elosth.Macromanagement.UseMoralGuideAbilities.Context");
+        if (moralSpec != null && moralContext != null && !unavailableSubMods.Contains(moralSpec.Namespace))
+        {
+            moralGuideSpecType = moralSpec;
+            moralGuideIdeoField = AccessTools.FieldRefAccess<Ideo>(moralContext, "Ideo");
+            moralGuideConverteeField = AccessTools.FieldRefAccess<Pawn>(moralContext, "Convertee");
+            moralGuideFilterModeField = AccessTools.FieldRefAccess<bool>(moralContext, "FilterMode");
+            moralGuideFilterListField = AccessTools.FieldRefAccess<List<Ideo>>(moralContext, "FilterList");
+        }
+
+        MpCompat.harmony.Patch(AccessTools.DeclaredMethod(typeof(UIRoot_Play), nameof(UIRoot_Play.UIRootOnGUI)),
+            prefix: new HarmonyMethod(typeof(ElosthsMacromanagement), nameof(PreUIRootOnGUI)),
+            finalizer: new HarmonyMethod(typeof(ElosthsMacromanagement), nameof(FinalizeUIRootOnGUI)));
+    }
+
+    private static bool ModWindowOpen()
+    {
+        foreach (var window in Find.WindowStack.Windows)
+        {
+            var type = window.GetType();
+            if (type.Assembly == modAssembly && type != tasksMonitorType)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static IEnumerable<object> AllSpecs(object manager)
+    {
+        var seen = new HashSet<object>();
+        foreach (var spec in BySpec(manager).Keys)
+            if (seen.Add(spec))
+                yield return spec;
+        foreach (var task in ToAdd(manager))
+        {
+            var spec = SpecOf(task);
+            if (spec != null && seen.Add(spec))
+                yield return spec;
+        }
+    }
+
+    private static void PreUIRootOnGUI()
+    {
+        snapshotTaken = false;
+        if (!ShouldSync() || Scribe.mode != LoadSaveMode.Inactive || Current.Game == null)
+            return;
+        // Settings change only on input; layout, repaint and mouse-move passes are skipped to keep the open tab cheap.
+        var eventType = Event.current?.type ?? EventType.Repaint;
+        if (eventType is EventType.Layout or EventType.Repaint or EventType.MouseMove or EventType.Used or EventType.Ignore)
+            return;
+        if (!ModWindowOpen())
+            return;
+        var manager = TaskManager;
+        if (manager == null)
+            return;
+
+        try
+        {
+            foreach (var spec in AllSpecs(manager))
+            {
+                snapshotSpecs.Add((spec, SaveExposable((IExposable)spec)));
+                if (moralGuideSpecType != null && moralGuideSpecType.IsInstanceOfType(spec))
+                {
+                    foreach (var context in ContextsOf(manager, spec))
+                    {
+                        var list = moralGuideFilterListField(context);
+                        snapshotContexts.Add((spec, context, moralGuideIdeoField(context), moralGuideConverteeField(context),
+                            moralGuideFilterModeField(context), list, list?.ToList()));
+                    }
+                }
+            }
+
+            snapshotTaken = true;
+        }
+        catch (Exception e)
+        {
+            Log.ErrorOnce($"MPCompat :: Elosth's Macromanagement - could not snapshot the task settings, their edits are not synced: {e}", 0x4D41434D);
+            snapshotSpecs.Clear();
+            snapshotContexts.Clear();
+        }
+    }
+
+    private static Exception FinalizeUIRootOnGUI(Exception __exception)
+    {
+        if (!snapshotTaken)
+            return __exception;
+        snapshotTaken = false;
+
+        try
+        {
+            if (Scribe.mode != LoadSaveMode.Inactive)
+                return __exception;
+
+            foreach (var (spec, xml) in snapshotSpecs)
+            {
+                var current = SaveExposable((IExposable)spec);
+                if (current == xml)
+                    continue;
+
+                SyncedSetSpec(specUniqueIdField(spec), current);
+                LoadIntoExposable((IExposable)spec, xml);
+                InvalidateSpecCaches(spec);
+            }
+
+            foreach (var (spec, context, ideo, convertee, filterMode, filterList, filterItems) in snapshotContexts)
+            {
+                var currentList = moralGuideFilterListField(context);
+                if (moralGuideIdeoField(context) == ideo && moralGuideConverteeField(context) == convertee &&
+                    moralGuideFilterModeField(context) == filterMode && currentList == filterList &&
+                    (filterList == null || filterList.SequenceEqual(filterItems)))
+                    continue;
+
+                SyncedSetMoralGuideContext(specUniqueIdField(spec), moralGuideIdeoField(context), moralGuideConverteeField(context),
+                    moralGuideFilterModeField(context), currentList?.ToList());
+
+                moralGuideIdeoField(context) = ideo;
+                moralGuideConverteeField(context) = convertee;
+                moralGuideFilterModeField(context) = filterMode;
+                if (filterList != null)
+                {
+                    filterList.Clear();
+                    filterList.AddRange(filterItems);
+                }
+                moralGuideFilterListField(context) = filterList;
+            }
+        }
+        catch (Exception e)
+        {
+            Log.ErrorOnce($"MPCompat :: Elosth's Macromanagement - could not sync a task settings edit: {e}", 0x4D41434E);
+        }
+        finally
+        {
+            snapshotSpecs.Clear();
+            snapshotContexts.Clear();
+        }
+
+        return __exception;
+    }
+
+    private static void SyncedSetSpec(string specId, string xml)
+        => WithSpec(specId, spec =>
+        {
+            LoadIntoExposable((IExposable)spec, xml);
+            InvalidateSpecCaches(spec);
+        });
+
+    private static void SyncedSetMoralGuideContext(string specId, Ideo ideo, Pawn convertee, bool filterMode, List<Ideo> filterList)
+        => WithSpec(specId, spec =>
+        {
+            if (moralGuideSpecType == null)
+                return;
+            var context = FindContext(TaskManager, spec, null, null);
+            if (context == null)
+                return;
+
+            moralGuideIdeoField(context) = ideo;
+            moralGuideConverteeField(context) = convertee;
+            moralGuideFilterModeField(context) = filterMode;
+            var list = moralGuideFilterListField(context);
+            if (list == null)
+                moralGuideFilterListField(context) = filterList ?? new List<Ideo>();
+            else
+            {
+                list.Clear();
+                if (filterList != null)
+                    list.AddRange(filterList);
+            }
+        });
+
+    private static void InvalidateSpecCaches(object spec)
+        => AccessTools.Method(spec.GetType(), "InvalidateCaches", Type.EmptyTypes)?.Invoke(spec, Array.Empty<object>());
+
+    private static string SaveExposable(IExposable exposable) => Scribe.saver.DebugOutputFor(exposable);
+
+    // Loads scribed state into an existing object: only the fields its ExposeData scribes change. A nested exposable that
+    // was replaced by the load (Scribe_Deep makes a new instance) is put back and loaded in place when its type matched.
+    private static void LoadIntoExposable(IExposable target, string xml)
+    {
+        if (xml.NullOrEmpty() || Scribe.mode != LoadSaveMode.Inactive)
+            return;
+
+        var nested = new List<(FieldInfo field, object value)>();
+        for (var type = target.GetType(); type != null && type != typeof(object); type = type.BaseType)
+        {
+            foreach (var field in type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+            {
+                if (typeof(IExposable).IsAssignableFrom(field.FieldType) && field.GetValue(target) is { } value)
+                    nested.Add((field, value));
+            }
+        }
+
+        var doc = new XmlDocument();
+        doc.LoadXml(xml);
+        try
+        {
+            Scribe.loader.curXmlParent = doc.DocumentElement;
+            Scribe.loader.curParent = target;
+            Scribe.mode = LoadSaveMode.LoadingVars;
+            target.ExposeData();
+            Scribe.loader.curXmlParent = null;
+            Scribe.loader.curParent = null;
+            Scribe.loader.curPathRelToParent = null;
+            Scribe.loader.crossRefs.ResolveAllCrossReferences();
+            Scribe.loader.initer.DoAllPostLoadInits();
+        }
+        finally
+        {
+            Scribe.loader.ForceStop();
+        }
+
+        foreach (var (field, oldValue) in nested)
+        {
+            if (field.GetValue(target) is not IExposable loaded || ReferenceEquals(loaded, oldValue) || loaded.GetType() != oldValue.GetType())
+                continue;
+            LoadIntoExposable((IExposable)oldValue, SaveExposable(loaded));
+            field.SetValue(target, oldValue);
+        }
     }
 
     private static HashSet<string> UnavailableSubModNamespaces()
