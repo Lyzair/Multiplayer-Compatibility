@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
+using Multiplayer.API;
 using Verse;
 
 namespace Multiplayer.Compat;
@@ -9,6 +10,16 @@ namespace Multiplayer.Compat;
 /// <summary>Research Reinvented by PeteTimesSix</summary>
 /// <see href="https://github.com/PeteTimesSix/ResearchReinvented"/>
 /// <see href="https://steamcommunity.com/sharedfiles/filedetails/?id=2868392160"/>
+/// <remarks>
+/// ResearchOpportunityManager.CheckForRegeneration regenerates the opportunities when the research project changed
+/// (PrototypeKeeper.CancelPrototypes destroys prototype blueprints/frames, GenerateOpportunities draws opportunity
+/// ids and sets the saved current project). Besides GameComponentTick it runs from every read of
+/// CurrentProjectOpportunities/CurrentProjectOpportunityCategories - also from GameComponentUpdate (opportunity
+/// popups, every unpaused frame) and the research tab, i.e. on one peer between ticks. In multifaction games the
+/// interface sees the local colony's project while the world tick sees the spectator's, so a peer regenerated (and
+/// cancelled blueprints) for its own colony every frame. Skipped in the interface; the simulation catches up on the
+/// next tick (sync-lint 2026-11-18, ISSUES #201).
+/// </remarks>
 [MpCompatFor("PeteTimesSix.ResearchReinvented")]
 public class ResearchReinvented
 {
@@ -17,6 +28,55 @@ public class ResearchReinvented
         var method = AccessTools.PropertyGetter("PeteTimesSix.ResearchReinvented.Managers.ResearchOpportunityManager:CurrentProjectOpportunities");
 
         MpCompat.harmony.Patch(method, transpiler: new HarmonyMethod(AddSorting));
+
+        var regeneration = AccessTools.DeclaredMethod("PeteTimesSix.ResearchReinvented.Managers.ResearchOpportunityManager:CheckForRegeneration");
+        if (regeneration == null)
+            Log.Warning("MPCompat :: Research Reinvented - could not find ResearchOpportunityManager:CheckForRegeneration, the interface keeps regenerating opportunities");
+        else
+            MpCompat.harmony.Patch(regeneration, prefix: new HarmonyMethod(typeof(ResearchReinvented), nameof(NoRegenerationInInterface)));
+
+        // The research tab calls ResearchOpportunityManager.DelayedRegeneration when a shown category has no totals
+        // store (for a moment after every project change, since the interface does not regenerate - see above). It
+        // sets regenerateWhenPossible, and the next GameComponentTick force-regenerates the opportunities (opportunity
+        // ids, progress, prototype cancels) - on the peer whose tab was open only (sync-lint proof ui-state). In MP
+        // the interface sends the request as a synced call instead, at most once per tick, so every peer
+        // force-regenerates at the same tick.
+        var delayedRegeneration = AccessTools.DeclaredMethod("PeteTimesSix.ResearchReinvented.Managers.ResearchOpportunityManager:DelayedRegeneration");
+        var instance = AccessTools.DeclaredPropertyGetter("PeteTimesSix.ResearchReinvented.Managers.ResearchOpportunityManager:Instance");
+        if (delayedRegeneration == null || instance == null)
+            Log.Warning("MPCompat :: Research Reinvented - could not find ResearchOpportunityManager:DelayedRegeneration, the research tab requests a regeneration on its own peer only");
+        else
+        {
+            delayedRegenerationMethod = delayedRegeneration;
+            instanceGetter = instance;
+            MP.RegisterSyncMethod(typeof(ResearchReinvented), nameof(SyncedDelayedRegeneration));
+            MpCompat.harmony.Patch(delayedRegeneration, prefix: new HarmonyMethod(typeof(ResearchReinvented), nameof(PreDelayedRegeneration)));
+        }
+    }
+
+    private static MethodInfo delayedRegenerationMethod;
+    private static MethodInfo instanceGetter;
+    private static int lastRegenerationRequestTick = -1;
+
+    private static bool PreDelayedRegeneration()
+    {
+        if (!MP.IsInMultiplayer || !MP.InInterface)
+            return true;
+
+        var tick = Find.TickManager.TicksGame;
+        if (lastRegenerationRequestTick != tick)
+        {
+            lastRegenerationRequestTick = tick;
+            SyncedDelayedRegeneration();
+        }
+        return false;
+    }
+
+    private static void SyncedDelayedRegeneration()
+    {
+        var manager = instanceGetter.Invoke(null, null);
+        if (manager != null)
+            delayedRegenerationMethod.Invoke(manager, null);
     }
 
     static IEnumerable<CodeInstruction> AddSorting(IEnumerable<CodeInstruction> insts)
@@ -35,4 +95,13 @@ public class ResearchReinvented
     }
 
     private static List<ILoadReferenceable> SortByUniqueLoadID(IEnumerable<ILoadReferenceable> list) => list.OrderBy(a => a.GetUniqueLoadID()).ToList();
+
+    private static bool NoRegenerationInInterface(ref bool __result)
+    {
+        if (!MP.IsInMultiplayer || !MP.InInterface)
+            return true;
+
+        __result = false;
+        return false;
+    }
 }
