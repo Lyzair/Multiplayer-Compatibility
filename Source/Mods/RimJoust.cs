@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Collections.Generic;
 using System;
 using HarmonyLib;
 using Multiplayer.API;
@@ -58,6 +60,14 @@ namespace Multiplayer.Compat
         public RimJoust(ModContentPack mod)
         {
             PatchingUtilities.ReplaceCurrentMapUsage("RimJoust.Tournament.TournamentManager:ResolveBet");
+            // RefundBet: `_betFighter.MapHeld ?? Find.AnyPlayerHomeMap ?? Find.CurrentMap` picks the map the
+            // refund silver is paid on (sync-lint sim-input); the generic transpiler has no map source for a
+            // GameComponent, so the CurrentMap fallback becomes null in MP (no refund map: nothing paid, alike).
+            var refundBet = AccessTools.DeclaredMethod("RimJoust.Tournament.TournamentManager:RefundBet");
+            if (refundBet == null)
+                Log.Warning("MPCompat :: RimJoust - could not find TournamentManager:RefundBet, its CurrentMap fallback stays");
+            else
+                MpCompat.harmony.Patch(refundBet, transpiler: new HarmonyMethod(typeof(RimJoust), nameof(CurrentMapToNullInMp)));
             LongEventHandler.ExecuteWhenFinished(Init);
         }
 
@@ -180,5 +190,13 @@ namespace Multiplayer.Compat
             if (!sync.isWriting)
                 grand = grandGetter(managerInstance(null));
         }
+
+        // Find.CurrentMap is the map this player is looking at. In MP the call is replaced with null, so
+        // the code takes its "no map" branch on every peer alike.
+        private static IEnumerable<CodeInstruction> CurrentMapToNullInMp(IEnumerable<CodeInstruction> instr, MethodBase baseMethod)
+            => instr.ReplaceMethod(AccessTools.PropertyGetter(typeof(Find), nameof(Find.CurrentMap)),
+                AccessTools.DeclaredMethod(typeof(RimJoust), nameof(CurrentMapOutsideMp)), baseMethod);
+
+        private static Map CurrentMapOutsideMp() => MP.IsInMultiplayer ? null : Find.CurrentMap;
     }
 }
