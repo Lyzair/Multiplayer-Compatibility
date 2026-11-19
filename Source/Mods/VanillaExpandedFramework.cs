@@ -52,6 +52,7 @@ namespace Multiplayer.Compat
                 (PatchMapObjectGeneration, "Thing spawning on map generation (ObjectSpawnsDef)", false),
                 (PatchQuestChainsDevMode, "Quest chain dev mode window", false),
                 (PatchMovingBases, "Moving bases", true),
+                (PatchPhasing, "Phasing path requests", true),
                 (PatchBuildingGizmos, "Building gizmos (lootables, studiables, dual fuel)", true),
             ];
 
@@ -743,6 +744,7 @@ namespace Multiplayer.Compat
         private static AccessTools.FieldRef<object, Pawn> abilityPawnField;
         private static AccessTools.FieldRef<IExposable, int> abilityCooldownField;
         private static ISyncField abilityAutoCastField;
+        private static AccessTools.FieldRef<object, GlobalTargetInfo[]> abilityCurrentTargetsField;
 
         private static void PatchAbilities()
         {
@@ -801,6 +803,14 @@ namespace Multiplayer.Compat
                     }).ToArray()));
             MP.RegisterSyncWorker<ITargetingSource>(SyncVEFAbility, type, true);
             abilityAutoCastField = MP.RegisterSyncField(type, "autoCast");
+            // JobDriver_CastAbilityOnce.TryMakePreToilReservations reserves currentlyCasting.currentTargets, the
+            // targeting scratch array the interface fills on the clicking peer only. Single player reserves the
+            // chosen targets because StartAbilityJob starts the job before CreateCastJob clears the array; in MP the
+            // synced StartAbilityJob runs after that clear (clicking peer: an empty array) while the other peers hold
+            // whatever their own targeting last left there. Give every peer the synced targets when the job starts.
+            abilityCurrentTargetsField = AccessTools.FieldRefAccess<GlobalTargetInfo[]>(type, "currentTargets");
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(type, "StartAbilityJob", [typeof(GlobalTargetInfo[])]),
+                prefix: new HarmonyMethod(typeof(VanillaExpandedFramework), nameof(PreStartAbilityJob)));
             MpCompat.harmony.Patch(AccessTools.DeclaredMethod(type, "DoAction"),
                 prefix: new HarmonyMethod(typeof(VanillaExpandedFramework), nameof(PreAbilityDoAction)),
                 postfix: new HarmonyMethod(typeof(VanillaExpandedFramework), nameof(PostAbilityDoAction)));
@@ -905,6 +915,15 @@ namespace Multiplayer.Compat
                     Log.Error("MPCompat :: SyncVEFAbility : Holder isn't a ThingWithComps");
                 }
             }
+        }
+
+        private static void PreStartAbilityJob(object __instance, GlobalTargetInfo[] targets)
+        {
+            // In the interface the call is about to be sent as a synced command; only the executing call sets it.
+            if (!MP.IsInMultiplayer || MP.InInterface || targets == null)
+                return;
+
+            abilityCurrentTargetsField(__instance) = (GlobalTargetInfo[])targets.Clone();
         }
 
         private static void PreAbilityDoAction(object __instance)
@@ -2381,6 +2400,43 @@ namespace Multiplayer.Compat
                 Log.Message("MPCompat :: VEF.Planet.MovingBase:AttackCommand is not null, temporary patch is no longer needed - if the graphic issue fix is included in MP itself");
             else
                 attackGraphicField.SetValue(null, ContentFinder<Texture2D>.Get("UI/Commands/AttackSettlement", true));
+        }
+
+        #endregion
+
+        #region Phasing
+
+        private static void PatchPhasing()
+        {
+            // PhasingPatches.CreateRequest_Prefix (a prefix on PathFinder.CreateRequest) writes
+            // pawn.pather.lastPathedTargetPosition for a phasing pawn. Interface path previews (Reverse Commands
+            // draws the selected pawn's path to the hovered cell through FindPathNow) reach it on the looking peer
+            // only, and Pawn_PathFollower.NeedNewPath compares that field against the destination - a repath on one
+            // peer. The simulation's own path requests set the field in GenerateNewPathRequest anyway, so restore it
+            // when the request comes from the interface.
+            var method = AccessTools.DeclaredMethod("VEF.Hediffs.PhasingPatches:CreateRequest_Prefix");
+            if (method == null)
+            {
+                Log.Error("MPCompat :: Vanilla Expanded Framework - could not find VEF.Hediffs.PhasingPatches:CreateRequest_Prefix");
+                return;
+            }
+
+            MpCompat.harmony.Patch(method,
+                prefix: new HarmonyMethod(typeof(VanillaExpandedFramework), nameof(PrePhasingCreateRequest)),
+                finalizer: new HarmonyMethod(typeof(VanillaExpandedFramework), nameof(FinalizePhasingCreateRequest)));
+        }
+
+        private static void PrePhasingCreateRequest(Pawn pawn, out IntVec3? __state)
+        {
+            __state = null;
+            if (MP.IsInMultiplayer && MP.InInterface && pawn?.pather != null)
+                __state = pawn.pather.lastPathedTargetPosition;
+        }
+
+        private static void FinalizePhasingCreateRequest(Pawn pawn, IntVec3? __state)
+        {
+            if (__state.HasValue && pawn?.pather != null)
+                pawn.pather.lastPathedTargetPosition = __state.Value;
         }
 
         #endregion
