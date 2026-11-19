@@ -26,10 +26,11 @@ namespace Multiplayer.Compat
     // intercepts the call ProcessInput already makes internally when isSacrificing is true,
     // without touching the FloatMenu-open branch.
     //
-    // Not fixed this pass (same "FloatMenuOption one layer down" shape documented for
-    // Empire's WorldObjectComp_SettlementPrisoners): TrySacrificePrisoner, invoked from a
-    // FloatMenuOption built inside ProcessInput's FloatMenu-open branch, not from a
-    // Command_Action/Command_Toggle directly.
+    // The prisoner float menu that branch opens calls TrySacrificePrisoner(prisoner) from its
+    // option lambda: picks the first available colonist, sets `isSacrificing` and orders the
+    // haul job - on the clicking client only. TrySacrificePrisoner is a named instance method
+    // with a Pawn argument and is only called from that option, so registering it syncs the
+    // choice without touching the local menu (ISSUES #384).
     //
     // TryCancelFillHole is overloaded (a parameterless one and a `string reason = ""` one);
     // the gizmo binds `action = new Action(TryCancelFillHole)`, which the compiler resolves
@@ -49,6 +50,7 @@ namespace Multiplayer.Compat
             MP.RegisterSyncMethod(type, "TryFillHole");
             MP.RegisterSyncMethod(type, "TryCancelFillHole", new SyncType[0]);
             MP.RegisterSyncMethod(type, "TryCancelSacrifice", new SyncType[] { typeof(string) });
+            MP.RegisterSyncMethod(type, "TrySacrificePrisoner", new SyncType[] { typeof(Pawn) });
         }
     }
 }
