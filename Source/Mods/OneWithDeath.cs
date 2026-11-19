@@ -1423,7 +1423,11 @@ namespace Multiplayer.Compat
                 return true;
 
             var dialog = __instance as Window ?? AccessTools.Field(__instance.GetType(), "<>4__this").GetValue(__instance) as Window;
-            var areaField = AccessTools.Field(__instance.GetType(), "area");
+            // The area lambdas' closure holds one Area: "area" in the Workshop build, "area2" for the gnawer
+            // lambdas in a rebuild from decompiled source - found by type, not by name. The "Unrestricted"
+            // lambdas sit on the dialog itself and have none.
+            var areaField = __instance is Window ? null : AccessTools.GetDeclaredFields(__instance.GetType())
+                .FirstOrDefault(f => typeof(Area).IsAssignableFrom(f.FieldType));
             var area = areaField == null ? null : (Area)areaField.GetValue(__instance);
             SyncedLesserUndeadArea(dialog == null ? null : (HediffComp)settingsCompField.GetValue(dialog), area,
                 gnawerAreaLambdas.Contains(LambdaKey(__originalMethod)));
