@@ -99,6 +99,7 @@ namespace Multiplayer.Compat
             PatchCacheDeterminism();
             PatchMaxNutritionStatCache();
             PatchInterfaceWrites();
+            PatchEditPawnWindow();
         }
 
         private static void PatchCancelHediffGizmos()
@@ -482,5 +483,178 @@ namespace Multiplayer.Compat
                 pawn.Drawer?.renderer?.SetAllGraphicsDirty();
             }
         }
+
+        #region Appearance editor (EditPawnWindow)
+
+        // The palette button on every character card opens EditPawnWindow, whose colour pickers and menus wrote
+        // straight into the game on the clicking peer only (sync-lint ui-state): Big and Small's own per-thing
+        // graphics (CustomizableGraphicTracker: custom colours, flag colours, variant tags; "reset all"), apparel and
+        // weapon colours (Thing.DrawColor -> CompColorable - read by Ideology's WearingColor mood thought), apparel
+        // style (ThingStyleHelper.SetStyleDef - style dominance) and the pawn's skin/hair colour. In MP:
+        // - the CustomizableGraphicExtensions setters are synced methods (only the window calls them),
+        // - "reset all" (ClearAll) and the style menu options are sent as synced calls,
+        // - CompColorable colour state and the story tracker's skin/hair colour are watched sync fields (buffered,
+        //   so a dragged picker sends once) around the window's drawing.
+        private static FieldInfo editWindowThingField;
+        private static FieldInfo editWindowThingsField;
+        private static MethodInfo customGraphicReplace;
+        private static ISyncField[] colorableFields;
+        private static ISyncField[] storyColorFields;
+        private static readonly Dictionary<Type, (FieldInfo thing, FieldInfo locals, FieldInfo style)> styleLambdaFields = new();
+
+        private static void PatchEditPawnWindow()
+        {
+            var windowType = AccessTools.TypeByName("BigAndSmall.EditPawnWindow");
+            var extensionsType = AccessTools.TypeByName("BigAndSmall.CustomizableGraphicExtensions");
+            customGraphicReplace = AccessTools.DeclaredMethod("BigAndSmall.CustomizableGraphic:Replace");
+            editWindowThingField = windowType == null ? null : AccessTools.DeclaredField(windowType, "thing");
+            editWindowThingsField = windowType == null ? null : AccessTools.DeclaredField(windowType, "EditableThings");
+            var clearAll = windowType == null ? null : AccessTools.DeclaredMethod(windowType, "ClearAll");
+            var doWindowContents = windowType == null ? null : AccessTools.DeclaredMethod(windowType, nameof(Window.DoWindowContents));
+            if (extensionsType == null || customGraphicReplace == null || editWindowThingField == null || editWindowThingsField == null || clearAll == null || doWindowContents == null)
+            {
+                Log.Warning("MPCompat :: BigSmallFramework - could not find EditPawnWindow/CustomizableGraphicExtensions members, appearance edits stay on the editing peer");
+                return;
+            }
+
+            foreach (var name in new[] { "SetCustomColorA", "SetCustomColorB", "SetCustomColorC", "SetCustomTag", "RemoveCustomTag" })
+                MP.RegisterSyncMethod(extensionsType, name).CancelIfAnyArgNull();
+            foreach (var name in new[] { "SetFlagColor", "SetFlagTag", "RemoveFlagTag" })
+                MP.RegisterSyncMethod(extensionsType, name).ExposeParameter(1);
+
+            MP.RegisterSyncMethod(typeof(BigSmallFramework), nameof(SyncedClearAll)).CancelIfAnyArgNull();
+            MP.RegisterSyncMethod(typeof(BigSmallFramework), nameof(SyncedSetStyle));
+            MpCompat.harmony.Patch(clearAll, prefix: new HarmonyMethod(typeof(BigSmallFramework), nameof(PreClearAll)));
+
+            var setStyleDef = AccessTools.DeclaredMethod(typeof(ThingStyleHelper), nameof(ThingStyleHelper.SetStyleDef));
+            var styleLambdas = windowType.GetNestedTypes(AccessTools.all)
+                .SelectMany(t => t.GetDeclaredMethods())
+                .Where(m => m.Name.Contains("b__") && PatchProcessor.ReadMethodBody(m).Any(x => Equals(x.Value, setStyleDef)))
+                .ToList();
+            foreach (var lambda in styleLambdas)
+            {
+                var type = lambda.DeclaringType;
+                var thing = AccessTools.GetDeclaredFields(type).FirstOrDefault(f => f.FieldType == typeof(Thing));
+                var locals = thing != null ? null : AccessTools.GetDeclaredFields(type).FirstOrDefault(f => f.Name.StartsWith("CS$<>8__locals"));
+                var style = AccessTools.GetDeclaredFields(type).FirstOrDefault(f => f.FieldType == typeof(ThingStyleDef));
+                if (thing == null && locals != null)
+                    thing = AccessTools.GetDeclaredFields(locals.FieldType).FirstOrDefault(f => f.FieldType == typeof(Thing));
+                if (thing == null)
+                {
+                    Log.Warning($"MPCompat :: BigSmallFramework - no Thing field for EditPawnWindow style option {type.Name}::{lambda.Name}, it stays unsynced");
+                    continue;
+                }
+
+                styleLambdaFields[type] = (thing, locals, style);
+                MpCompat.harmony.Patch(lambda, prefix: new HarmonyMethod(typeof(BigSmallFramework), nameof(PreStyleOption)));
+            }
+            if (styleLambdas.Count != 2)
+                Log.Warning($"MPCompat :: BigSmallFramework - expected 2 EditPawnWindow style options, found {styleLambdas.Count}");
+
+            colorableFields =
+            [
+                MP.RegisterSyncField(typeof(CompColorable), "color").SetBufferChanges().PostApply(NotifyColorChanged),
+                MP.RegisterSyncField(typeof(CompColorable), "active").PostApply(NotifyColorChanged),
+                MP.RegisterSyncField(typeof(CompColorable), "desiredColor"),
+            ];
+            storyColorFields =
+            [
+                MP.RegisterSyncField(typeof(Pawn_StoryTracker), nameof(Pawn_StoryTracker.skinColorOverride)).SetBufferChanges().PostApply(StoryGraphicsDirty),
+                MP.RegisterSyncField(typeof(Pawn_StoryTracker), "hairColor").SetBufferChanges().PostApply(StoryGraphicsDirty),
+            ];
+            MpCompat.harmony.Patch(doWindowContents,
+                prefix: new HarmonyMethod(typeof(BigSmallFramework), nameof(PreEditWindowContents)),
+                finalizer: new HarmonyMethod(typeof(BigSmallFramework), nameof(FinalizeEditWindowContents)));
+        }
+
+        private static void NotifyColorChanged(object comp, object _) => (comp as ThingComp)?.parent?.Notify_ColorChanged();
+
+        private static void StoryGraphicsDirty(object story, object _) => (story as Pawn_StoryTracker)?.pawn?.Drawer?.renderer?.SetAllGraphicsDirty();
+
+        private static void PreEditWindowContents(Window __instance, ref bool __state)
+        {
+            if (!MP.IsInMultiplayer)
+                return;
+
+            MP.WatchBegin();
+            __state = true;
+            if (editWindowThingField.GetValue(__instance) is Pawn { story: { } story })
+            {
+                foreach (var field in storyColorFields)
+                    field.Watch(story);
+            }
+
+            if (editWindowThingsField.GetValue(__instance) is IDictionary things)
+            {
+                foreach (var key in things.Keys)
+                {
+                    if (key is ThingWithComps thing && thing.GetComp<CompColorable>() is { } comp)
+                    {
+                        foreach (var field in colorableFields)
+                            field.Watch(comp);
+                    }
+                }
+            }
+        }
+
+        private static Exception FinalizeEditWindowContents(Exception __exception, bool __state)
+        {
+            if (__state)
+                MP.WatchEnd();
+            return __exception;
+        }
+
+        private static bool PreClearAll(Window __instance)
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface)
+                return true;
+
+            SyncedClearAll(editWindowThingField.GetValue(__instance) as Thing);
+            return false;
+        }
+
+        private static void SyncedClearAll(Thing thing)
+        {
+            if (thing is Pawn pawn)
+            {
+                if (pawn.apparel != null)
+                {
+                    foreach (var apparel in pawn.apparel.WornApparel)
+                        customGraphicReplace.Invoke(null, [apparel, null]);
+                }
+
+                customGraphicReplace.Invoke(null, [thing, null]);
+                pawn.Drawer?.renderer?.SetAllGraphicsDirty();
+            }
+            else
+            {
+                customGraphicReplace.Invoke(null, [thing, null]);
+            }
+        }
+
+        private static bool PreStyleOption(object __instance)
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface || !styleLambdaFields.TryGetValue(__instance.GetType(), out var fields))
+                return true;
+
+            var holder = fields.locals == null ? __instance : fields.locals.GetValue(__instance);
+            var thing = holder == null ? null : fields.thing.GetValue(holder) as Thing;
+            if (thing == null)
+                return true;
+
+            SyncedSetStyle(thing, fields.style?.GetValue(__instance) as ThingStyleDef);
+            return false;
+        }
+
+        private static void SyncedSetStyle(Thing thing, ThingStyleDef style)
+        {
+            if (thing == null)
+                return;
+            thing.SetStyleDef(style);
+            if (thing is Apparel { Wearer: { } wearer })
+                wearer.Drawer?.renderer?.SetAllGraphicsDirty();
+        }
+
+        #endregion
     }
 }
