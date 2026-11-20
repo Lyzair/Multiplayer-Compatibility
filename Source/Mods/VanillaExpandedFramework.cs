@@ -22,8 +22,25 @@ namespace Multiplayer.Compat
     [MpCompatFor("OskarPotocki.VanillaFactionsExpanded.Core")]
     class VanillaExpandedFramework
     {
+        // Save-time code that changed live state. In MP only a join point saves on every peer (Multiplayer.reloading); an
+        // autosave or a player's own Save runs ExposeData on that peer alone:
+        // - KCSG's Map.ExposeData prefix lands every falling KCSG_Skyfaller at once while saving (SaveImpact: explosion,
+        //   spawned structure, Rand motes, Destroy) - skipped there; the falling structure keeps falling on every peer.
+        // - Outpost.ExposeData calls RecachePawnTraits; Outpost_ChooseResult's override resets the chosen product to the
+        //   cheapest one when the occupants can no longer make it (a dead occupant leaves without a recache), so that peer
+        //   produced different items - skipped while saving there (AddPawn/RemovePawn/spawn recaches are untouched).
+        private static void PatchPeerLocalSave()
+        {
+            PatchingUtilities.PatchSkipDuringPeerLocalSave(AccessTools.DeclaredMethod(AccessTools.TypeByName("KCSG.KCSG_Skyfaller"), "SaveImpact"));
+            PatchingUtilities.PatchSkipDuringPeerLocalSave(AccessTools.DeclaredMethod(AccessTools.TypeByName("Outposts.Outpost"), "RecachePawnTraits"));
+            var chooseResult = AccessTools.DeclaredMethod(AccessTools.TypeByName("Outposts.Outpost_ChooseResult"), "RecachePawnTraits");
+            if (chooseResult != null)
+                PatchingUtilities.PatchSkipDuringPeerLocalSave(chooseResult);
+        }
+
         public VanillaExpandedFramework(ModContentPack mod)
         {
+            LongEventHandler.ExecuteWhenFinished(PatchPeerLocalSave);
             (Action patchMethod, string componentName, bool latePatch)[] patches =
             [
                 (PatchAdvancedResourceProcessor, "Advanced Resource Processor", true),

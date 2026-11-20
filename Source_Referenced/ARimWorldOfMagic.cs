@@ -67,8 +67,40 @@ public class ARimWorldOfMagic
 
     #region Main Patch
 
+    // HediffComp_CatEyes.CompExposeData deregisters the pawn's glower and drops it while saving (when oldPos is set); it
+    // is registered again only once the pawn moves, so a pawn standing still at night had no light (work speed glow
+    // factor, plant growth, darkness) on the saving peer. In MP only a join point saves on every peer
+    // (Multiplayer.reloading); an autosave or a player's own Save runs on that peer alone. There oldPos reads as unset
+    // during the call, so the block is skipped, and is restored afterwards.
+    private static AccessTools.FieldRef<object, IntVec3> catEyesOldPosField;
+
+    private static void PatchPeerLocalSave()
+    {
+        var type = AccessTools.TypeByName("TorannMagic.Enchantment.HediffComp_CatEyes");
+        catEyesOldPosField = AccessTools.FieldRefAccess<IntVec3>(type, "oldPos");
+        MpCompat.harmony.Patch(AccessTools.DeclaredMethod(type, "CompExposeData"),
+            prefix: new HarmonyMethod(typeof(ARimWorldOfMagic), nameof(PreCatEyesExposeData)),
+            finalizer: new HarmonyMethod(typeof(ARimWorldOfMagic), nameof(FinalizeCatEyesExposeData)));
+    }
+
+    private static void PreCatEyesExposeData(object __instance, ref IntVec3? __state)
+    {
+        if (!PatchingUtilities.IsPeerLocalSave)
+            return;
+        __state = catEyesOldPosField(__instance);
+        catEyesOldPosField(__instance) = default;
+    }
+
+    private static Exception FinalizeCatEyesExposeData(Exception __exception, object __instance, IntVec3? __state)
+    {
+        if (__state.HasValue)
+            catEyesOldPosField(__instance) = __state.Value;
+        return __exception;
+    }
+
     public ARimWorldOfMagic(ModContentPack mod)
     {
+        LongEventHandler.ExecuteWhenFinished(PatchPeerLocalSave);
         LongEventHandler.ExecuteWhenFinished(LatePatch);
 
         #region RNG Patching

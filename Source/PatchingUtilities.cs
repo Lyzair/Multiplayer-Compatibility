@@ -1238,10 +1238,17 @@ namespace Multiplayer.Compat
                 return;
 
             keptFields[exposeMethod] = fields.ToArray();
+            // A static target gets no __instance (Harmony refuses it there): its own pair, static fields only.
             MpCompat.harmony.Patch(exposeMethod,
-                prefix: new HarmonyMethod(typeof(PatchingUtilities), nameof(KeepFieldsPrefix)),
-                finalizer: new HarmonyMethod(typeof(PatchingUtilities), nameof(KeepFieldsFinalizer)));
+                prefix: new HarmonyMethod(typeof(PatchingUtilities), exposeMethod.IsStatic ? nameof(KeepStaticFieldsPrefix) : nameof(KeepFieldsPrefix)),
+                finalizer: new HarmonyMethod(typeof(PatchingUtilities), exposeMethod.IsStatic ? nameof(KeepStaticFieldsFinalizer) : nameof(KeepFieldsFinalizer)));
         }
+
+        private static void KeepStaticFieldsPrefix(MethodBase __originalMethod, ref object[] __state)
+            => KeepFieldsPrefix(null, __originalMethod, ref __state);
+
+        private static Exception KeepStaticFieldsFinalizer(Exception __exception, MethodBase __originalMethod, object[] __state)
+            => KeepFieldsFinalizer(__exception, null, __originalMethod, __state);
 
         private static void KeepFieldsPrefix(object __instance, MethodBase __originalMethod, ref object[] __state)
         {

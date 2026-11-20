@@ -27,8 +27,17 @@ namespace Multiplayer.Compat
         // Multiplayer
         private static AccessTools.FieldRef<ISyncField[]> syncFields;
 
+        // CompGuest.PostExposeData nulls a guest's lord that no map's lord manager holds any more while saving. In MP only a
+        // join point saves on every peer (Multiplayer.reloading); an autosave or a player's own Save runs on that peer
+        // alone, which then saw no lord (GuestHasNoLord -> CheckForRogueGuests/CreateLordForPawn: Rand, a new lord, a
+        // letter) while the others still read the ended trader lord (IsInTraderState). The live field is kept there.
+        private static void PatchPeerLocalSave()
+            => PatchingUtilities.PatchKeepFieldsDuringPeerLocalSave(
+                AccessTools.DeclaredMethod(AccessTools.TypeByName("Hospitality.CompGuest"), "PostExposeData"), "lord");
+
         public Hospitality(ModContentPack mod)
         {
+            LongEventHandler.ExecuteWhenFinished(PatchPeerLocalSave);
             // TODO: Check Hospitality.Patches.MinifiedThing_Patch.DrawAt:Prefix, specifically the HospitalityModBase.RegisterTickAction call
 
             LongEventHandler.ExecuteWhenFinished(LatePatch);

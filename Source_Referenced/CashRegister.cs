@@ -23,8 +23,18 @@ namespace Multiplayer.Compat
 
         #region Main patch
 
+        // Shift.ExposeData removes dead pawns from the shift on every save; nothing else does, and a dead worker whose corpse
+        // is on the map still counts as available (Building_CashRegister.IsAvailable: MapHeld and not downed), so the
+        // register stays active, Gastronomy's IsOpenedRightNow / ActiveStaff and Alert_NoWaiter read the list. In MP an
+        // autosave or a player's own Save runs on that peer alone (join points save on every peer, Multiplayer.reloading).
+        // The live list is kept there.
+        private static void PatchPeerLocalSave()
+            => PatchingUtilities.PatchKeepFieldsDuringPeerLocalSave(
+                AccessTools.DeclaredMethod(AccessTools.TypeByName("CashRegister.Shifts.Shift"), "ExposeData"), "assigned");
+
         public CashRegister(ModContentPack mod)
         {
+            LongEventHandler.ExecuteWhenFinished(PatchPeerLocalSave);
             // Input
             {
                 MpCompat.RegisterLambdaMethod(typeof(ITab_Register_Shifts), nameof(ITab_Register_Shifts.GetGizmos), 1).SetContext(SyncContext.MapSelected);
