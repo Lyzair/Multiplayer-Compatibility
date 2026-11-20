@@ -25,6 +25,10 @@ namespace Multiplayer.Compat
 
             var feastSpotType = AccessTools.TypeByName("RimFeast.Building_FeastSpot");
             MpCompat.RegisterLambdaMethod(feastSpotType, "OpenInviteMenu", 0).SetContext(SyncContext.MapSelected);
+            // Grand-invite confirmation (pays silver, StartGrandInvite) and the colony-feast menu (StartColonyFeast,
+            // which rolls the organiser with Rand) ran on the clicking peer only.
+            MpCompat.RegisterLambdaMethod(feastSpotType, "GrandOption", 1).SetContext(SyncContext.MapSelected);
+            MP.RegisterSyncMethod(gameCompType, "StartColonyFeast").SetContext(SyncContext.MapSelected);
         }
     }
 }
