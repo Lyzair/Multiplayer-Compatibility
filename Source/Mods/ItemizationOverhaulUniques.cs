@@ -1,4 +1,5 @@
 using HarmonyLib;
+using Multiplayer.API;
 using Verse;
 
 namespace Multiplayer.Compat;
@@ -42,5 +43,33 @@ public class ItemizationOverhaulUniques
             Log.Warning("MPCompat :: Itemization Overhaul - Uniques & Mythics - could not find IOUniquesMythics.CompUniqueItem:EnsureRolled, the unique identity roll may desync");
         else
             PatchingUtilities.PatchCancelInInterface(ensureRolled);
+
+        // CompPersonaNarratives.Affinity is a lazy, unsaved cache of PersonaTheme.Affinity, which mixes in each
+        // aspect's share of the item's XP. The cache is only refreshed on Ascend, so its value is whatever the
+        // XP was when it was first read - from a stat query in the interface on one peer, from the simulation
+        // on another, or after a reload on a joining client while the host keeps its older value - and it
+        // feeds PotencyForTier into every narrative stat offset. Refresh a populated cache whenever XP is
+        // credited (simulation), so it always equals the function of the saved state, whoever reads it first.
+        var narratives = AccessTools.TypeByName("IOUniquesMythics.CompPersonaNarratives");
+        var creditAspect = narratives == null ? null : AccessTools.DeclaredMethod(narratives, "CreditAspect");
+        var refreshAffinity = narratives == null ? null : AccessTools.DeclaredMethod(narratives, "RefreshAffinity");
+        var cachedAffinity = narratives == null ? null : AccessTools.DeclaredField(narratives, "cachedAffinity");
+        if (creditAspect == null || refreshAffinity == null || cachedAffinity == null)
+            Log.Warning("MPCompat :: Itemization Overhaul - Uniques & Mythics - could not find CompPersonaNarratives:CreditAspect/RefreshAffinity/cachedAffinity, the narrative affinity cache can differ between peers");
+        else
+        {
+            cachedAffinityField = AccessTools.FieldRefAccess<ThingComp, float[]>(cachedAffinity);
+            refreshAffinityHandler = MethodInvoker.GetHandler(refreshAffinity);
+            MpCompat.harmony.Patch(creditAspect, postfix: new HarmonyMethod(typeof(ItemizationOverhaulUniques), nameof(PostCreditAspect)));
+        }
+    }
+
+    private static AccessTools.FieldRef<ThingComp, float[]> cachedAffinityField;
+    private static FastInvokeHandler refreshAffinityHandler;
+
+    private static void PostCreditAspect(ThingComp __instance)
+    {
+        if (MP.IsInMultiplayer && !MP.InInterface && cachedAffinityField(__instance) != null)
+            refreshAffinityHandler(__instance);
     }
 }
