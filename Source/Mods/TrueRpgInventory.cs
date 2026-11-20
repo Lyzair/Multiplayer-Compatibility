@@ -18,6 +18,12 @@ namespace Multiplayer.Compat;
 /// </list>
 /// It also swaps the vanilla trade window out for its own, which cannot be made MP-correct - see
 /// <see cref="DisableTradeRedirectPrefix"/>.
+/// The gear tab and the trade window rewrite the mod's settings file during play (view toggles, stat/affix panels,
+/// trade grid/list view, per-def icon size/rotation and slot pins). In multiplayer every setting is per-player:
+/// the only simulation reader, GridCapacity.ShouldEnforce (mechanicalGrid, vanillaView, and through the footprint
+/// sizes customIconRules), is forced off below, the trade redirect (useRpgTradeWindow) is disabled, and the rest
+/// is drawing, gizmo visibility and hotkeys. The mod is added to Multiplayer's ignored-config list, so a client that
+/// used the tab does not fail the next join's config comparison.
 /// </remarks>
 /// <see href="https://steamcommunity.com/sharedfiles/filedetails/?id=3744201621"/>
 [MpCompatFor("astryl.truerpginventory")]
@@ -34,6 +40,8 @@ public class TrueRpgInventory
 
     public TrueRpgInventory(ModContentPack mod)
     {
+        IgnoreSettingsFile(mod.PackageIdPlayerFacing);
+
         #region Gear commands - the backbone
 
         // Every one of these moves Things between a pawn's inventory/equipment/apparel (or adds and
@@ -232,6 +240,21 @@ public class TrueRpgInventory
         // above, so it comes along inside those commands.
 
         #endregion
+    }
+
+    private static void IgnoreSettingsFile(string packageId)
+    {
+        var field = AccessTools.Field("Multiplayer.Client.Util.SyncConfigs:ignoredConfigsModIds")
+                    ?? AccessTools.Field("Multiplayer.Client.JoinData:ignoredConfigsModIds");
+        if (field?.GetValue(null) is not string[] ignored)
+        {
+            Log.Warning("MPCompat :: True RPG Inventory - could not find Multiplayer's ignoredConfigsModIds, its per-player settings count as a config mismatch on join");
+            return;
+        }
+
+        var id = packageId.ToLowerInvariant();
+        if (!ignored.Contains(id))
+            field.SetValue(null, ignored.Append(id).ToArray());
     }
 
     /// <summary>
