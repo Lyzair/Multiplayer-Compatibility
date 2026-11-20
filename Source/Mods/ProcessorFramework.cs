@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections;
 using System.Linq;
+using System.Reflection;
 using HarmonyLib;
 using Multiplayer.API;
 using Verse;
@@ -48,7 +49,36 @@ namespace Multiplayer.Compat
             MpCompat.harmony.Patch(AccessTools.Method(type, "FillTab"),
                 prefix: new HarmonyMethod(typeof(ProcessorFramework), nameof(PreFillTab)),
                 postfix: new HarmonyMethod(typeof(ProcessorFramework), nameof(PostFillTab)));
+
+            coreType = AccessTools.TypeByName("ProcessorFramework.ProcessorFramework_Core");
+            replaceVanillaBarrels = coreType == null ? null : AccessTools.DeclaredMethod(coreType, "ReplaceVanillaBarrels");
+            if (replaceVanillaBarrels == null)
+                Log.Warning("MPCompat :: Processor Framework - could not find ProcessorFramework_Core.ReplaceVanillaBarrels, the settings button stays per peer");
+            else
+            {
+                MP.RegisterSyncMethod(typeof(ProcessorFramework), nameof(SyncedReplaceVanillaBarrels));
+                MpCompat.harmony.Patch(replaceVanillaBarrels, prefix: new HarmonyMethod(typeof(ProcessorFramework), nameof(PreReplaceVanillaBarrels)));
+            }
         }
+
+        private static Type coreType;
+        private static MethodInfo replaceVanillaBarrels;
+
+        // Mod settings > "Replace vanilla barrels" (ProcessorFramework_Core.ReplaceVanillaBarrels) spawns a processor
+        // for every vanilla fermenting barrel on every map (GenSpawn.Spawn, fresh thing ids, wort ingredients) and swaps
+        // the inner thing of minified barrels. Run from the button it changed the clicking peer only; Multiplayer's
+        // settings file sync does not cover an action button. In the interface it is sent as a synced command that runs
+        // the original method on every peer.
+        private static bool PreReplaceVanillaBarrels()
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface)
+                return true;
+            SyncedReplaceVanillaBarrels();
+            return false;
+        }
+
+        private static void SyncedReplaceVanillaBarrels()
+            => replaceVanillaBarrels.Invoke(LoadedModManager.GetMod(coreType), null);
 
         private static void SyncActiveProcess(SyncWorker sync, ref object process)
         {
