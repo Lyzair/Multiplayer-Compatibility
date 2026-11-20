@@ -63,6 +63,14 @@ namespace Multiplayer.Compat
                 MpCompat.RegisterLambdaMethod(type, "GetGizmos", 0);
             }
 
+            // Comp_Hibernation.CompGetGizmosExtra: the "auto hibernate" toggle flips the saved `autoHibernate`
+            // that the hibernation think node reads in simulation, on the clicking peer only. The go-hibernate
+            // button (0) only starts an ordered job (synced already), isActive (1) is a getter.
+            if (AccessTools.TypeByName("Asimov.Comp_Hibernation") != null)
+                MpCompat.RegisterLambdaMethod("Asimov.Comp_Hibernation", "CompGetGizmosExtra", 2);
+            else
+                Log.Warning("MPCompat :: Asimov - could not find type Asimov.Comp_Hibernation, the auto hibernate toggle stays unsynced");
+
             InitAutoCrafter();
             InitSkinColours();
         }
