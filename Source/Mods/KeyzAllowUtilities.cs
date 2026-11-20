@@ -4,6 +4,7 @@ using System.Linq;
 using HarmonyLib;
 using Multiplayer.API;
 using RimWorld;
+using UnityEngine;
 using Verse;
 
 namespace Multiplayer.Compat
@@ -61,6 +62,21 @@ namespace Multiplayer.Compat
             // 4 = "Do Not Haul" toggle-on, 5 = toggle-off, 6 = "Claim all doors".
             MpCompat.RegisterLambdaDelegate(type, "GetGizmos_Patch", 4, 5, 6);
 
+            // Finish Off (Designator_FinishOff.DesignateThing) picks the plain or the "strip" designation from
+            // Event.current.shift. Multiplayer runs the designator as a command on every peer from the tick, outside any
+            // GUI event, where Event.current is null (or a stale last-GUI-event): the choice was lost or per peer
+            //. The clicking peer's shift state now travels in the designator's sync
+            // worker and DesignateThing reads that value while a synced command runs.
+            finishOffType = AccessTools.TypeByName("KeyzAllowUtilities.Designator_FinishOff");
+            var finishOffThing = finishOffType == null ? null : AccessTools.DeclaredMethod(finishOffType, "DesignateThing");
+            if (finishOffThing == null)
+                Log.Warning("MPCompat :: KeyzAllowUtilities - could not find Designator_FinishOff.DesignateThing, the shift (strip) choice stays per peer");
+            else
+            {
+                MP.RegisterSyncWorker<Designator>(SyncFinishOffDesignator, finishOffType, shouldConstruct: true);
+                MpCompat.harmony.Patch(finishOffThing, prefix: new HarmonyMethod(typeof(KeyzAllowUtilities), nameof(PreFinishOffDesignateThing)));
+            }
+
             // The plant harvest/cut gizmos end in Plant_Patches.ApplyPlantDesignation, which calls
             // RemoveAllDesignationsOn before AddDesignation. MP syncs AddDesignation per call but not
             // RemoveAllDesignationsOn, so a plant that carried another designation kept it on every
@@ -76,6 +92,34 @@ namespace Multiplayer.Compat
 
             MP.RegisterSyncMethod(typeof(KeyzAllowUtilities), nameof(SyncedApplyPlantDesignation));
             MpCompat.harmony.Patch(apply, prefix: new HarmonyMethod(typeof(KeyzAllowUtilities), nameof(PreApplyPlantDesignation)));
+        }
+
+        private static Type finishOffType;
+        private static bool commandShift;
+
+        private static void SyncFinishOffDesignator(SyncWorker sync, ref Designator designator)
+        {
+            if (sync.isWriting)
+                sync.Write(Event.current != null && Event.current.shift);
+            else
+                commandShift = sync.Read<bool>();
+        }
+
+        // Same body as the mod's DesignateThing, with the shift state of the peer that issued the command.
+        private static bool PreFinishOffDesignateThing(Designator __instance, Thing t)
+        {
+            if (!MP.IsInMultiplayer || !MP.IsExecutingSyncCommand)
+                return true;
+
+            var def = DefDatabase<DesignationDef>.GetNamedSilentFail(commandShift ? "KAU_StripFinishOffDesignation" : "KAU_FinishOffDesignation");
+            if (def == null)
+                return true;
+
+            var manager = __instance.Map.designationManager;
+            if (manager.DesignationOn(t, def) == null)
+                manager.AddDesignation(new Designation((LocalTargetInfo)t, def));
+            t.SetForbidden(false, false);
+            return false;
         }
 
         private static bool PreApplyPlantDesignation(IEnumerable<Plant> plants, Func<Plant, bool> predicate, DesignationDef designation, ref int __result)
