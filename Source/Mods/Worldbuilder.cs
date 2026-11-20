@@ -1,5 +1,9 @@
+using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using Multiplayer.API;
+using RimWorld;
 using Verse;
 
 namespace Multiplayer.Compat
@@ -41,6 +45,8 @@ namespace Multiplayer.Compat
 
         private static void Init()
         {
+            KeepStyleDefInMultiplayer();
+
             var type = AccessTools.TypeByName("Worldbuilder.WorldObject_MapMarker");
             if (type == null)
             {
@@ -49,6 +55,59 @@ namespace Multiplayer.Compat
             }
 
             MpCompat.RegisterLambdaMethod(type, "GetGizmos", 1);
+        }
+
+        // Thing customization: the customize window's preview (ApplyVisualChanges) and its Save
+        // (CustomizationData.SetGraphic) set Thing.StyleDef = null so the custom graphic replaces the ideoligion style;
+        // close-without-save and Reset write the original style back. SetGraphic also runs from Thing.SpawnSetup's
+        // postfix through LongEventHandler.toExecuteWhenFinished (frame time) for every newly spawned thing with a
+        // per-def player default or preset customization, which only the peer that saved it has. StyleDef is simulation
+        // state with Ideology: IdeoUtility.ThingSatisfiesIdeo / room style dominance (StyleDominance mood thoughts), so
+        // it diverged on the customizing peer. In MP the style is left as it is (the customized graphic is still shown:
+        // SetGraphic also sets styleGraphicInt, which Thing.Graphic returns while a style is set).
+        private static void KeepStyleDefInMultiplayer()
+        {
+            var targets = new[]
+            {
+                AccessTools.DeclaredMethod("Worldbuilder.CustomizationData:SetGraphic", [typeof(Thing)]),
+                AccessTools.DeclaredMethod("Worldbuilder.Window_ThingCustomization:ApplyVisualChanges"),
+                AccessTools.DeclaredMethod("Worldbuilder.Window_ThingCustomization:RestoreOriginalState"),
+                AccessTools.DeclaredMethod("Worldbuilder.Window_ThingCustomization:DrawBottomButtons"),
+            };
+            foreach (var method in targets)
+            {
+                if (method == null)
+                    Log.Warning("MPCompat :: Worldbuilder - could not find a thing customization method, customizing a styled thing clears its style on that peer only");
+                else
+                    MpCompat.harmony.Patch(method, transpiler: new HarmonyMethod(typeof(Worldbuilder), nameof(ReplaceStyleDefSetter)));
+            }
+        }
+
+        private static IEnumerable<CodeInstruction> ReplaceStyleDefSetter(IEnumerable<CodeInstruction> instr, MethodBase baseMethod)
+        {
+            var target = AccessTools.PropertySetter(typeof(Thing), nameof(Thing.StyleDef));
+            var replacement = AccessTools.DeclaredMethod(typeof(Worldbuilder), nameof(SetStyleDefOutsideMultiplayer));
+            var replaced = 0;
+            foreach (var ci in instr)
+            {
+                if ((ci.opcode == OpCodes.Callvirt || ci.opcode == OpCodes.Call) && ci.operand is MethodInfo method && method == target)
+                {
+                    ci.opcode = OpCodes.Call;
+                    ci.operand = replacement;
+                    replaced++;
+                }
+
+                yield return ci;
+            }
+
+            if (replaced == 0)
+                Log.Warning($"MPCompat :: Worldbuilder - no Thing.StyleDef write found in {baseMethod.DeclaringType?.Name}.{baseMethod.Name}");
+        }
+
+        private static void SetStyleDefOutsideMultiplayer(Thing thing, ThingStyleDef style)
+        {
+            if (!MP.IsInMultiplayer)
+                thing.StyleDef = style;
         }
     }
 }
