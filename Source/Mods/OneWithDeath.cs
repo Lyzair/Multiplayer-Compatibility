@@ -169,7 +169,46 @@ namespace Multiplayer.Compat
             PatchSoulIds();
             PatchAltarProbe();
             PatchPlacementDesignators();
+            PatchStabilizerPlaceWorker();
         }
+
+        #region Stabilizer place worker probe
+
+        // PlaceWorker_DimensionStabilizerLimit.AllowsPlacing calls MapComponent_PersonalDimension.GetOrCreate(map),
+        // which adds the component to the map when it is missing. The architect menu runs the place workers on the
+        // hovered map every frame, so on a normal colony map (the stabilizer is only placeable in a dimension, the
+        // next place worker rejects it) the placing peer alone appended an empty personal dimension component to
+        // map.components (sync-lint ui-state, ISSUES #496). In the interface a map without the component is left to
+        // PlaceWorker_OnlyInDimension.
+        private static System.Type personalDimensionType;
+
+        private static void PatchStabilizerPlaceWorker()
+        {
+            personalDimensionType = AccessTools.TypeByName("OneWithDeath.MapComponent_PersonalDimension");
+            var method = AccessTools.DeclaredMethod("OneWithDeath.PlaceWorker_DimensionStabilizerLimit:AllowsPlacing");
+            if (method == null || personalDimensionType == null)
+            {
+                Log.Warning("MPCompat :: OneWithDeath - could not find PlaceWorker_DimensionStabilizerLimit.AllowsPlacing, the stabilizer ghost adds a personal dimension component to a normal map on one peer");
+                return;
+            }
+
+            MpCompat.harmony.Patch(method, prefix: new HarmonyMethod(typeof(OneWithDeath), nameof(PreStabilizerLimit)));
+        }
+
+        private static bool PreStabilizerLimit(object[] __args, ref AcceptanceReport __result)
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface)
+                return true;
+
+            var map = __args[3] as Map;
+            if (map == null || map.components.Any(c => personalDimensionType.IsInstanceOfType(c)))
+                return true;
+
+            __result = true;
+            return false;
+        }
+
+        #endregion
 
         #region Altar float-menu probe, placement designators
 
