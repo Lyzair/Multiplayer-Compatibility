@@ -95,6 +95,17 @@ namespace Multiplayer.Compat
                     postfix: new HarmonyMethod(typeof(Hospitality), nameof(ClearCache)));
             }
 
+            // ThoughtResultCache: the ThoughtWorkerCached results (HasNoFood keeps its state for
+            // TickLongInterval, the bed thoughts for the tick they were computed in) were also stamped by the
+            // interface - the needs tab, mood tooltips and alerts evaluate thoughts - so one peer served a
+            // result up to 2000 ticks old to the mood update while another recomputed. In Multiplayer only
+            // simulation stores a result; the interface still gets a fresh, unstored value.
+            {
+                var cacheType = AccessTools.TypeByName("Hospitality.Utilities.ThoughtResultCache");
+                MpCompat.harmony.Patch(AccessTools.DeclaredMethod(cacheType, "CacheThoughtResult"),
+                    prefix: new HarmonyMethod(typeof(Hospitality), nameof(PreCacheThoughtResult)));
+            }
+
             // Sync fields
             {
                 // Hospitality starts watching the fields way too late (inside of PawnColumnWorker_Relationship.DoCell),
@@ -114,6 +125,8 @@ namespace Multiplayer.Compat
                     finalizer: new HarmonyMethod(typeof(Hospitality), nameof(PostCell)));
             }
         }
+
+        private static bool PreCacheThoughtResult() => !MP.IsInMultiplayer || !MP.InInterface;
 
         private static bool NoAlertInMp(ref AlertReport __result)
         {
