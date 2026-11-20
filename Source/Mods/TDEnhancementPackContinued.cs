@@ -50,6 +50,147 @@ namespace Multiplayer.Compat
             MP.RegisterSyncMethod(AccessTools.TypeByName("TD_Enhancement_Pack.RefillZoneExtensions"), "MarkForRefill");
 
             PatchManageAreas();
+            PatchQueueToFront();
+            PatchReapplyColors();
+        }
+
+        // Ctrl+Shift "queue to front" (QueueJobToFront, 0.8.29 real-fix sweep). The mod transpiles
+        // Pawn_JobTracker.TryTakeOrderedJob's queueing branch to EnqueueLastOrFirst, which reads
+        // KeyBindingDefOf.ModifierIncrement_10x.IsDown. TryTakeOrderedJob is a Multiplayer sync method that
+        // carries only the shift (QueueOrder) key as context, so every peer read its own Ctrl key while
+        // executing the order: the issuer (still holding Ctrl+Shift) put the job at the front of the queue,
+        // everyone else at the back - pawns then work through their queues in a different order.
+        // In multiplayer the Ctrl choice is made in the interface and travels as its own sync method; while
+        // executing, EnqueueLastOrFirst puts the job first only inside that command.
+        private static FieldInfo tdSettingsField;
+        private static FieldInfo queueFrontSettingField;
+        private static bool queueFrontInCommand;
+
+        private static void PatchQueueToFront()
+        {
+            var enqueue = AccessTools.DeclaredMethod("TD_Enhancement_Pack.QueueJobToFront:EnqueueLastOrFirst");
+            tdSettingsField = AccessTools.DeclaredField("TD_Enhancement_Pack.Mod:settings");
+            queueFrontSettingField = tdSettingsField == null ? null : AccessTools.DeclaredField(tdSettingsField.FieldType, "ctrlShiftQueueFront");
+            if (enqueue == null || queueFrontSettingField == null)
+            {
+                Log.Warning("MPCompat :: TD Enhancement Pack - could not find QueueJobToFront.EnqueueLastOrFirst/Settings.ctrlShiftQueueFront, Ctrl+Shift queue-to-front keeps reading each peer's Ctrl key");
+                return;
+            }
+
+            MpCompat.harmony.Patch(enqueue, prefix: new HarmonyMethod(typeof(TD_Enhancement_Pack), nameof(PreEnqueueLastOrFirst)));
+            // Before Multiplayer's own sync prefix on TryTakeOrderedJob (MpPriority.MpFirst = Priority.First + 1).
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(typeof(Verse.AI.Pawn_JobTracker), nameof(Verse.AI.Pawn_JobTracker.TryTakeOrderedJob)),
+                prefix: new HarmonyMethod(typeof(TD_Enhancement_Pack), nameof(PreTryTakeOrderedJob)) { priority = Priority.First + 2 });
+            MP.RegisterSyncMethod(typeof(TD_Enhancement_Pack), nameof(SyncedTakeOrderedJobFront))
+                .ExposeParameter(1)
+                .SetContext(SyncContext.QueueOrder_Down);
+        }
+
+        private static bool QueueFrontEnabled()
+        {
+            var settings = tdSettingsField.GetValue(null);
+            return settings != null && (bool)queueFrontSettingField.GetValue(settings);
+        }
+
+        private static bool PreTryTakeOrderedJob(Verse.AI.Pawn_JobTracker __instance, Verse.AI.Job job, Verse.AI.JobTag? tag, bool requestQueueing, ref bool __result)
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface || job == null)
+                return true;
+            // Only a queued order reaches EnqueueLastOrFirst; everything else keeps Multiplayer's own sync.
+            if (!requestQueueing && !KeyBindingDefOf.QueueOrder.IsDownEvent)
+                return true;
+            if (!KeyBindingDefOf.ModifierIncrement_10x.IsDown || !QueueFrontEnabled())
+                return true;
+
+            SyncedTakeOrderedJobFront(__instance, job, tag, requestQueueing);
+            __result = true;
+            return false;
+        }
+
+        private static void SyncedTakeOrderedJobFront(Verse.AI.Pawn_JobTracker tracker, Verse.AI.Job job, Verse.AI.JobTag? tag, bool requestQueueing)
+        {
+            if (tracker == null || job == null)
+                return;
+
+            queueFrontInCommand = true;
+            try
+            {
+                tracker.TryTakeOrderedJob(job, tag, requestQueueing);
+            }
+            finally
+            {
+                queueFrontInCommand = false;
+            }
+        }
+
+        // Static target: arguments via __args (queue, job, tag).
+        private static bool PreEnqueueLastOrFirst(object[] __args)
+        {
+            if (!MP.IsInMultiplayer)
+                return true;
+
+            var queue = (Verse.AI.JobQueue)__args[0];
+            var job = (Verse.AI.Job)__args[1];
+            var tag = (Verse.AI.JobTag?)__args[2];
+            if (queueFrontInCommand)
+                queue.EnqueueFirst(job, tag);
+            else
+                queue.EnqueueLast(job, tag);
+            return false;
+        }
+
+        // Mod settings "Reapply color variations" button (ReapplyAll.Go, 0.8.29 real-fix sweep): recolors every
+        // colorable apparel on every map (CompColorable.SetColor with Rand variation) and calls
+        // Notify_ApparelChanged - saved apparel colour (Ideology favourite/ideo colour thoughts read it) changed
+        // on the clicking peer only. In multiplayer the recolor runs as a sync method; the one-time warning
+        // dialog (and its per-player colorRedoWarned flag) stays local, the synced run skips it on every peer.
+        private static MethodInfo reapplyAllGo;
+        private static FieldInfo colorRedoWarnedField;
+
+        private static void PatchReapplyColors()
+        {
+            reapplyAllGo = AccessTools.DeclaredMethod("TD_Enhancement_Pack.ReapplyAll:Go");
+            colorRedoWarnedField = tdSettingsField == null ? null : AccessTools.DeclaredField(tdSettingsField.FieldType, "colorRedoWarned");
+            if (reapplyAllGo == null || colorRedoWarnedField == null)
+            {
+                Log.Warning("MPCompat :: TD Enhancement Pack - could not find ReapplyAll.Go/Settings.colorRedoWarned, 'Reapply color variations' stays local");
+                return;
+            }
+
+            MpCompat.harmony.Patch(reapplyAllGo, prefix: new HarmonyMethod(typeof(TD_Enhancement_Pack), nameof(PreReapplyAllGo)));
+            MP.RegisterSyncMethod(typeof(TD_Enhancement_Pack), nameof(SyncedReapplyAllColors));
+        }
+
+        private static bool PreReapplyAllGo()
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface)
+                return true;
+
+            var settings = tdSettingsField.GetValue(null);
+            // First click shows the warning and sets the local flag - interface only.
+            if (settings == null || !(bool)colorRedoWarnedField.GetValue(settings))
+                return true;
+
+            SyncedReapplyAllColors();
+            return false;
+        }
+
+        private static void SyncedReapplyAllColors()
+        {
+            var settings = tdSettingsField.GetValue(null);
+            if (settings == null)
+                return;
+
+            var warned = colorRedoWarnedField.GetValue(settings);
+            colorRedoWarnedField.SetValue(settings, true);
+            try
+            {
+                reapplyAllGo.Invoke(null, null);
+            }
+            finally
+            {
+                colorRedoWarnedField.SetValue(settings, warned);
+            }
         }
 
         // Manage Areas rows (sync-lint ui-write, ISSUES #342). AreaRowPatch.DoOrderButton, drawn into every allowed
