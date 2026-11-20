@@ -35,6 +35,24 @@ public class ResearchReinvented
         else
             MpCompat.harmony.Patch(regeneration, prefix: new HarmonyMethod(typeof(ResearchReinvented), nameof(NoRegenerationInInterface)));
 
+        // GenerateOpportunities is also reached from the interface without a project change: the book description
+        // (Book.DescriptionDetailed -> ReadingOutcomeDoerGainResearch.GetBenefitsString, RR prefix) asks
+        // GetOpportunitiesFilterForProjects for every project the book teaches, and that generates each project not in
+        // _projectsGenerated - finished projects included (PostFinishProject drops them from the set). Showing a
+        // book description (info card, book panels) on one peer so drew research opportunity ids (saved RR_UniqueIDsManager counter; CurrentProjectOpportunities
+        // is sorted by those ids, see AddSorting) and set the saved _currentProject to the book's project, and on that peer's
+        // next tick CheckForRegeneration saw a project change and ran PrototypeKeeper.CancelPrototypes - destroying
+        // prototype blueprints, frames and unfinished things and deleting bills on one peer only (sync-lint proof
+        // ui-state, ISSUES #457). The same call is reachable from the research tab, the architect menu
+        // (DesignationCategoryDef.Visible postfix) and the opportunity popups through GetCurrentTotal. Skipped in the
+        // interface in MP: the caller reads what the simulation generated (a book's not-yet-generated project shows
+        // as without opportunity until a pawn reads it, which generates it in the tick).
+        var generate = AccessTools.DeclaredMethod("PeteTimesSix.ResearchReinvented.Managers.ResearchOpportunityManager:GenerateOpportunities");
+        if (generate == null)
+            Log.Warning("MPCompat :: Research Reinvented - could not find ResearchOpportunityManager:GenerateOpportunities, the interface keeps generating opportunities");
+        else
+            MpCompat.harmony.Patch(generate, prefix: new HarmonyMethod(typeof(ResearchReinvented), nameof(NoGenerationInInterface)));
+
         // The research tab calls ResearchOpportunityManager.DelayedRegeneration when a shown category has no totals
         // store (for a moment after every project change, since the interface does not regenerate - see above). It
         // sets regenerateWhenPossible, and the next GameComponentTick force-regenerates the opportunities (opportunity
@@ -95,6 +113,8 @@ public class ResearchReinvented
     }
 
     private static List<ILoadReferenceable> SortByUniqueLoadID(IEnumerable<ILoadReferenceable> list) => list.OrderBy(a => a.GetUniqueLoadID()).ToList();
+
+    private static bool NoGenerationInInterface() => !MP.IsInMultiplayer || !MP.InInterface;
 
     private static bool NoRegenerationInInterface(ref bool __result)
     {
