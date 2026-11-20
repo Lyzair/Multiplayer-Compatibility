@@ -1837,8 +1837,8 @@ namespace Multiplayer.Compat
                 Log.Warning("MPCompat :: OneWithDeath - could not find Pawn_NecromancerTracker.dimensionPoints or Dialog_DimensionStatus.necroTracker, the status window rewrites the points on the viewing peer");
             else
                 MpCompat.harmony.Patch(AccessTools.DeclaredMethod(dimensionStatusType, nameof(Window.DoWindowContents)),
-                    prefix: new HarmonyMethod(type, nameof(PreKeepDimensionPoints)),
-                    finalizer: new HarmonyMethod(type, nameof(FinalizeKeepDimensionPoints)));
+                    prefix: new HarmonyMethod(typeof(DimensionPointsPatch), nameof(DimensionPointsPatch.Prefix)),
+                    finalizer: new HarmonyMethod(typeof(DimensionPointsPatch), nameof(DimensionPointsPatch.Finalizer)));
 
             MP.RegisterSyncMethod(AccessTools.DeclaredMethod("OneWithDeath.Dialog_SetRitualCounter:ExecuteDestruction")).SetDebugOnly();
         }
@@ -1919,21 +1919,26 @@ namespace Multiplayer.Compat
         private static FieldInfo dimensionPointsField;
         private static FieldInfo dimensionStatusTrackerField;
 
-        private static void PreKeepDimensionPoints(Window __instance, out (object tracker, int points)? __state)
+        // Own class: Harmony requires every patch class on one method to agree on the __state type, and
+        // PreDimensionStatusDraw/FinalizeWatchEnd (this class, same method) use a bool.
+        private static class DimensionPointsPatch
         {
-            __state = null;
-            if (!MP.IsInMultiplayer)
-                return;
-            var tracker = dimensionStatusTrackerField.GetValue(__instance);
-            if (tracker != null)
-                __state = (tracker, (int)dimensionPointsField.GetValue(tracker));
-        }
+            public static void Prefix(Window __instance, out (object tracker, int points)? __state)
+            {
+                __state = null;
+                if (!MP.IsInMultiplayer)
+                    return;
+                var tracker = dimensionStatusTrackerField.GetValue(__instance);
+                if (tracker != null)
+                    __state = (tracker, (int)dimensionPointsField.GetValue(tracker));
+            }
 
-        private static Exception FinalizeKeepDimensionPoints(Exception __exception, (object tracker, int points)? __state)
-        {
-            if (__state is { } state)
-                dimensionPointsField.SetValue(state.tracker, state.points);
-            return __exception;
+            public static Exception Finalizer(Exception __exception, (object tracker, int points)? __state)
+            {
+                if (__state is { } state)
+                    dimensionPointsField.SetValue(state.tracker, state.points);
+                return __exception;
+            }
         }
 
         private static void PreDimensionStatusDraw(Window __instance, ref bool __state)
