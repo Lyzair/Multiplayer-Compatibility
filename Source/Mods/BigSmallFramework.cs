@@ -8,6 +8,7 @@ using HarmonyLib;
 using Multiplayer.API;
 using RimWorld;
 using Verse;
+using Verse.AI;
 
 namespace Multiplayer.Compat
 {
@@ -100,6 +101,7 @@ namespace Multiplayer.Compat
             PatchMaxNutritionStatCache();
             PatchInterfaceWrites();
             PatchEditPawnWindow();
+            PatchChargerReservation();
         }
 
         private static void PatchCancelHediffGizmos()
@@ -653,6 +655,46 @@ namespace Multiplayer.Compat
             thing.SetStyleDef(style);
             if (thing is Apparel { Wearer: { } wearer })
                 wearer.Drawer?.renderer?.SetAllGraphicsDirty();
+        }
+
+        #endregion
+
+        #region Android charger float menu
+
+        // "Use android charger" (Building_AndroidCharger.GetFloatMenuOptions, ordinal 0) reserves the charger for the
+        // made job and then calls TryTakeOrderedJob. Multiplayer syncs only TryTakeOrderedJob, so the reservation
+        // was made on the clicking peer alone, for a job object that never starts there either (the synced call
+        // runs a deserialised copy). That reservation is saved and stays until the pawn despawns: on that peer the
+        // charger counted as taken (JobGiver_UseCharger's CanReserve for other chargeable pawns), on the others it
+        // did not. In MP the interface reservation is skipped; JobDriver_UseCharger.TryMakePreToilReservations
+        // reserves the charger for the synced job on every peer.
+        private static void PatchChargerReservation()
+        {
+            var chargerType = AccessTools.TypeByName("BigAndSmall.Building_AndroidCharger");
+            var lambda = chargerType == null ? null : MpMethodUtil.GetLambda(chargerType, "GetFloatMenuOptions", lambdaOrdinal: 0);
+            if (lambda == null)
+            {
+                Log.Warning("MPCompat :: BigSmallFramework - could not find the Building_AndroidCharger float menu action, its charger reservation stays unsynced");
+                return;
+            }
+
+            MpCompat.harmony.Patch(lambda, transpiler: new HarmonyMethod(typeof(BigSmallFramework), nameof(ReplaceChargerReserve)));
+        }
+
+        private static IEnumerable<CodeInstruction> ReplaceChargerReserve(IEnumerable<CodeInstruction> instr, MethodBase original)
+            => instr.ReplaceMethod(
+                AccessTools.DeclaredMethod(typeof(ReservationUtility), nameof(ReservationUtility.Reserve)),
+                AccessTools.DeclaredMethod(typeof(BigSmallFramework), nameof(ReserveOutsideInterface)),
+                original,
+                expectedReplacements: 1);
+
+        private static bool ReserveOutsideInterface(Pawn p, LocalTargetInfo target, Job job, int maxPawns, int stackCount,
+            ReservationLayerDef layer, bool errorOnFailed, bool ignoreOtherReservations)
+        {
+            if (MP.IsInMultiplayer && MP.InInterface)
+                return true;
+
+            return p.Reserve(target, job, maxPawns, stackCount, layer, errorOnFailed, ignoreOtherReservations);
         }
 
         #endregion
