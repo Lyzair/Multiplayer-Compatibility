@@ -114,7 +114,90 @@ namespace Multiplayer.Compat
             }
 
             #endregion
+
+            #region Banquet table name and scrapper target filter
+
+            {
+                // Building_BanquetTable.Label rolls the table's name (GrammarResolver, saved labelText) on its first
+                // read. That read is the inspect pane/map label on whichever peer looks first (interface rng, so a
+                // different name per peer), or a simulation read on a peer that has not drawn it yet - and there
+                // Multiplayer's GrammarResolver seeding advances the shared rng once, which the peers that already
+                // named the table skip. Generate the name on its own rng state seeded from the thing id: the same name
+                // on every peer, no shared rng draw.
+                var tableType = AccessTools.TypeByName("AlphaMemes.Building_BanquetTable");
+                var getLabel = tableType == null ? null : AccessTools.DeclaredPropertyGetter(tableType, "Label");
+                if (getLabel == null)
+                    Log.Warning("MPCompat :: AlphaMemes - could not find Building_BanquetTable.Label, the banquet table name stays per peer");
+                else
+                {
+                    banquetLabelTextField = AccessTools.FieldRefAccess<string>(tableType, "labelText");
+                    MpCompat.harmony.Patch(getLabel,
+                        prefix: new HarmonyMethod(typeof(AlphaMemes), nameof(PreBanquetTableLabel)),
+                        finalizer: new HarmonyMethod(typeof(AlphaMemes), nameof(FinalizeBanquetTableLabel)));
+                }
+
+                // RitualBehaviorWorker_Scrapper.TryExecuteOn (synced ritual start, every peer) reads the target
+                // worker's unsaved RitualObligationTargetWorker_HighTechThing.filter, which only CanUseTargetInternal
+                // fills - from the ritual gizmo / target check of the peer that selected the item. A peer that never ran
+                // that check (the host when the client starts the scrapping ritual, anyone after a load) throws a
+                // NullReferenceException there and does not start the ritual. Fill it the same way before the start.
+                var scrapperType = AccessTools.TypeByName("AlphaMemes.RitualBehaviorWorker_Scrapper");
+                highTechThingType = AccessTools.TypeByName("AlphaMemes.RitualObligationTargetWorker_HighTechThing");
+                var extensionType = AccessTools.TypeByName("AlphaMemes.ObligationTargetExtension");
+                var scrapperExecute = scrapperType == null ? null : AccessTools.DeclaredMethod(scrapperType, nameof(RitualBehaviorWorker.TryExecuteOn));
+                if (scrapperExecute == null || highTechThingType == null || extensionType == null)
+                    Log.Warning("MPCompat :: AlphaMemes - could not find RitualBehaviorWorker_Scrapper.TryExecuteOn/RitualObligationTargetWorker_HighTechThing/ObligationTargetExtension, scrapping ritual start may fail on peers");
+                else
+                {
+                    highTechFilterField = AccessTools.FieldRefAccess<RitualTargetFilter>(highTechThingType, "filter");
+                    highTechFilterDefField = AccessTools.FieldRefAccess<RitualTargetFilterDef>(highTechThingType, "filterDef");
+                    obligationExtensionTargetFilterField = AccessTools.FieldRefAccess<RitualTargetFilterDef>(extensionType, "targetFilter");
+                    getModExtensionMethod = AccessTools.DeclaredMethod(typeof(Def), nameof(Def.GetModExtension)).MakeGenericMethod(extensionType);
+                    MpCompat.harmony.Patch(scrapperExecute, prefix: new HarmonyMethod(typeof(AlphaMemes), nameof(PreScrapperExecute)));
+                }
+            }
+
+            #endregion
         }
+
+        #region Banquet table name and scrapper target filter
+
+        private static AccessTools.FieldRef<object, string> banquetLabelTextField;
+
+        private static void PreBanquetTableLabel(Thing __instance, out bool __state)
+        {
+            __state = banquetLabelTextField(__instance).NullOrEmpty();
+            if (__state)
+                Rand.PushState(Gen.HashCombineInt(__instance.thingIDNumber, 1271863409));
+        }
+
+        private static Exception FinalizeBanquetTableLabel(Exception __exception, bool __state)
+        {
+            if (__state)
+                Rand.PopState();
+            return __exception;
+        }
+
+        private static Type highTechThingType;
+        private static AccessTools.FieldRef<object, RitualTargetFilter> highTechFilterField;
+        private static AccessTools.FieldRef<object, RitualTargetFilterDef> highTechFilterDefField;
+        private static AccessTools.FieldRef<object, RitualTargetFilterDef> obligationExtensionTargetFilterField;
+        private static MethodInfo getModExtensionMethod;
+
+        private static void PreScrapperExecute(Precept_Ritual ritual)
+        {
+            var worker = ritual?.obligationTargetFilter;
+            if (worker == null || !highTechThingType.IsInstanceOfType(worker) || highTechFilterField(worker) != null)
+                return;
+            var extension = getModExtensionMethod.Invoke(worker.def, null);
+            var filterDef = extension == null ? null : obligationExtensionTargetFilterField(extension);
+            if (filterDef == null)
+                return;
+            highTechFilterDefField(worker) = filterDef;
+            highTechFilterField(worker) = filterDef.GetInstance();
+        }
+
+        #endregion
 
         #region Tantrum ritual wealth baseline
 
