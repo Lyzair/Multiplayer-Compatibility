@@ -70,6 +70,73 @@ public class ResearchReinvented
             MP.RegisterSyncMethod(typeof(ResearchReinvented), nameof(SyncedDelayedRegeneration));
             MpCompat.harmony.Patch(delayedRegeneration, prefix: new HarmonyMethod(typeof(ResearchReinvented), nameof(PreDelayedRegeneration)));
         }
+
+        // The research tab shows a red "settings changed - fix up" button whenever the save's
+        // ResearchOpportunityManager.changeTicker differs from the local mod settings' changeTicker - on every new game
+        // (-1 vs the settings' value) and after any in-game settings change (WriteSettings also opens the dialog
+        // itself). Confirming the dialog (ResearchReinventedMod.FixupDialog lambda) runs ResetAllProgress - every
+        // generated opportunity and its progress, the category totals and the generated-project set wiped -, clears
+        // the work-giver caches, requests a regeneration and stores the ticker, all on the clicking peer only (sync-lint
+        // proof ui-state, ISSUES #459). In MP the confirmation is sent as one synced call carrying the clicker's
+        // ticker; the other peers' own button state stays per player.
+        var modType = AccessTools.TypeByName("PeteTimesSix.ResearchReinvented.ResearchReinventedMod");
+        var settingsGetter = AccessTools.DeclaredPropertyGetter(modType, "Settings");
+        var resetAllProgress = AccessTools.DeclaredMethod("PeteTimesSix.ResearchReinvented.Managers.ResearchOpportunityManager:ResetAllProgress");
+        var clearCaches = AccessTools.DeclaredMethod("PeteTimesSix.ResearchReinvented.Utilities.CacheClearer:ClearCaches");
+        var changeTicker = AccessTools.DeclaredField("PeteTimesSix.ResearchReinvented.Managers.ResearchOpportunityManager:changeTicker");
+        var settingsTicker = AccessTools.DeclaredField("PeteTimesSix.ResearchReinvented.ResearchReinvented_Settings:changeTicker");
+        MethodInfo fixupLambda = null;
+        try
+        {
+            if (modType != null)
+                fixupLambda = MpMethodUtil.GetLambda(modType, "FixupDialog");
+        }
+        catch (System.Exception e)
+        {
+            Log.Warning($"MPCompat :: Research Reinvented - FixupDialog confirm lambda not found: {e.Message}");
+        }
+
+        if (fixupLambda == null || settingsGetter == null || resetAllProgress == null || clearCaches == null || changeTicker == null ||
+            settingsTicker == null || delayedRegeneration == null || instance == null)
+            Log.Warning("MPCompat :: Research Reinvented - settings fixup members not found, confirming the fixup dialog resets research opportunities on the clicking peer only");
+        else
+        {
+            settingsGetterMethod = settingsGetter;
+            resetAllProgressMethod = resetAllProgress;
+            clearCachesMethod = clearCaches;
+            managerChangeTickerField = changeTicker;
+            settingsChangeTickerField = settingsTicker;
+            MP.RegisterSyncMethod(typeof(ResearchReinvented), nameof(SyncedSettingsFixup));
+            MpCompat.harmony.Patch(fixupLambda, prefix: new HarmonyMethod(typeof(ResearchReinvented), nameof(PreSettingsFixup)));
+        }
+    }
+
+    private static MethodInfo settingsGetterMethod;
+    private static MethodInfo resetAllProgressMethod;
+    private static MethodInfo clearCachesMethod;
+    private static FieldInfo managerChangeTickerField;
+    private static FieldInfo settingsChangeTickerField;
+
+    private static bool PreSettingsFixup()
+    {
+        if (!MP.IsInMultiplayer || !MP.InInterface)
+            return true;
+
+        var settings = settingsGetterMethod.Invoke(null, null);
+        SyncedSettingsFixup(settings == null ? -1 : (int)settingsChangeTickerField.GetValue(settings));
+        return false;
+    }
+
+    // Body of ResearchReinventedMod.FixupDialog's confirm lambda, with the clicker's settings ticker
+    private static void SyncedSettingsFixup(int ticker)
+    {
+        var manager = instanceGetter.Invoke(null, null);
+        if (manager == null)
+            return;
+        resetAllProgressMethod.Invoke(manager, null);
+        clearCachesMethod.Invoke(null, null);
+        delayedRegenerationMethod.Invoke(manager, null);
+        managerChangeTickerField.SetValue(manager, ticker);
     }
 
     private static MethodInfo delayedRegenerationMethod;
