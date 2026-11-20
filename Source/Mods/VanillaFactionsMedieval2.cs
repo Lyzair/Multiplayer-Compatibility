@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using HarmonyLib;
 using Multiplayer.API;
@@ -39,8 +40,60 @@ namespace Multiplayer.Compat
             // Apiary dev gizmos
             MpCompat.RegisterLambdaMethod("VFEMedieval.Building_Apiary", nameof(Thing.GetGizmos), 0, 1).SetDebugOnly();
 
+            LongEventHandler.ExecuteWhenFinished(PatchMaynardCostFactor);
             LongEventHandler.ExecuteWhenFinished(LatePatchBarter);
         }
+
+        #region Maynard research cost factor
+
+        // ResearchPatchesHelper.GetMaynardCostFactor caches 1 + 0.01 * finished projects for 30 ticks, stamped
+        // by whoever asks first. ResearchManager.ResearchPerformed (simulation, divides every research
+        // amount by it) and the research bench inspect string / cost labels (interface) share the cache, so
+        // with the Maynard storyteller a peer that had a bench selected refreshed the factor at its own tick
+        // and divided the research progress by a different count than the others after a project finished.
+        // In the interface the factor is now computed into a separate cache; only simulation stamps the mod's.
+        private static StorytellerDef maynardStoryteller;
+        private static int interfaceFactorTick = -1;
+        private static Game interfaceFactorGame;
+        private static float interfaceFactor = 1f;
+
+        private static void PatchMaynardCostFactor()
+        {
+            var method = AccessTools.DeclaredMethod("VFEMedieval.ResearchPatchesHelper:GetMaynardCostFactor");
+            if (method == null)
+            {
+                Log.Error("MPCompat :: VFE Medieval 2 - could not find ResearchPatchesHelper:GetMaynardCostFactor");
+                return;
+            }
+
+            maynardStoryteller = DefDatabase<StorytellerDef>.GetNamedSilentFail("VFEM_MaynardMedieval");
+            MpCompat.harmony.Patch(method, prefix: new HarmonyMethod(typeof(VanillaFactionsMedieval2), nameof(PreMaynardCostFactor)));
+        }
+
+        private static bool PreMaynardCostFactor(ref float __result)
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface)
+                return true;
+
+            if (maynardStoryteller == null || Find.Storyteller?.def != maynardStoryteller)
+            {
+                __result = 1f;
+                return false;
+            }
+
+            var tick = GenTicks.TicksGame;
+            if (interfaceFactorGame != Current.Game || interfaceFactorTick < 0 || tick >= interfaceFactorTick + 30)
+            {
+                interfaceFactorTick = tick;
+                interfaceFactorGame = Current.Game;
+                interfaceFactor = 1f + DefDatabase<ResearchProjectDef>.AllDefsListForReading.Count(x => x.IsFinished) * 0.01f;
+            }
+
+            __result = interfaceFactor;
+            return false;
+        }
+
+        #endregion
 
         private static void LatePatchBarter()
         {
