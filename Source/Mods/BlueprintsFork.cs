@@ -4,6 +4,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using UnityEngine;
 using Verse;
 
 namespace Multiplayer.Compat
@@ -16,6 +17,11 @@ namespace Multiplayer.Compat
     // patch's SyncWorkers against this packageId would fail to resolve that field and
     // throw at MP.RegisterSyncWorker time, so it needs its own copy pointed at the fork's
     // field name. BuildableInfo's field names are unchanged from the original.
+    //
+    // Designator_Blueprint.DesignateSingleCell reads Event.current.shift to choose between
+    // placing the blueprint (designate) and only planning its walls. Multiplayer runs that method as a synced command on
+    // every peer from the tick, outside any GUI event: each peer read its own stale last-GUI-event modifier state (or null).
+    // The clicking peer's shift state now travels in the designator's sync worker and the method reads that value.
     [MpCompatFor("Defi.Blueprints.fork")]
     class BlueprintsFork
     {
@@ -105,19 +111,44 @@ namespace Multiplayer.Compat
         readonly static MethodInfo blueprintGetter = AccessTools.DeclaredPropertyGetter(designator_Blueprint, "Blueprint");
         readonly static ConstructorInfo designator_BlueprintConstructor = AccessTools.Constructor(designator_Blueprint, new Type[] { blueprint });
 
+        private static bool commandShift;
+
         private static void SyncDesignator_Blueprint(SyncWorker sync, ref Designator obj)
         {
             if (sync.isWriting)
+            {
                 sync.Write<IExposable>((IExposable)blueprintGetter.Invoke(obj, null), blueprint);
+                sync.Write(Event.current != null && Event.current.shift);
+            }
             else
+            {
                 obj = (Designator)designator_BlueprintConstructor.Invoke(new[] { sync.Read<IExposable>(blueprint) });
+                commandShift = sync.Read<bool>();
+            }
         }
+
+        private static bool ShiftHeld(Event ev)
+        {
+            if (MP.IsInMultiplayer && MP.IsExecutingSyncCommand)
+                return commandShift;
+            return ev != null && ev.shift;
+        }
+
+        private static IEnumerable<CodeInstruction> SyncedShift(IEnumerable<CodeInstruction> instr, MethodBase original)
+            => instr.ReplaceMethod(
+                AccessTools.PropertyGetter(typeof(Event), nameof(Event.shift)),
+                AccessTools.DeclaredMethod(typeof(BlueprintsFork), nameof(ShiftHeld)),
+                original,
+                expectedReplacements: 1);
 
         private static void LatePatch()
         {
             MP.RegisterSyncWorker<IExposable>(SyncBuildableInfo, buildableInfo);
             MP.RegisterSyncWorker<IExposable>(SyncBlueprint, blueprint);
             MP.RegisterSyncWorker<Designator>(SyncDesignator_Blueprint, designator_Blueprint);
+
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(designator_Blueprint, "DesignateSingleCell"),
+                transpiler: new HarmonyMethod(typeof(BlueprintsFork), nameof(SyncedShift)));
         }
     }
 }
