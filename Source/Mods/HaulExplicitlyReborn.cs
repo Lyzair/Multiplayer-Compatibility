@@ -28,6 +28,7 @@ public class HaulExplicitlyReborn
     private static AccessTools.FieldRef<object, Thing> cancelCommandThingField;
     private static Type autoForbidCommandType;
     private static AccessTools.FieldRef<object, Thing> autoForbidCommandThingField;
+    private static AccessTools.FieldRef<bool> mpReloading;
 
     public HaulExplicitlyReborn(ModContentPack mod)
     {
@@ -52,6 +53,32 @@ public class HaulExplicitlyReborn
 
         MpCompat.harmony.Patch(AccessTools.DeclaredMethod(dataType, "TryMakeDestinations"),
             prefix: new HarmonyMethod(typeof(HaulExplicitlyReborn), nameof(PreTryMakeDestinations)));
+
+        // WorkGiver_HaulExplicitly.JobOnThing finishes a record whose set quantity is moved (TryFinishHaulJob: leftover
+        // items leave the haul and are unforbidden, the record is dropped). Float menus, Achtung's forced-job scans and
+        // other interface probes call JobOnThing too, so that ran on the probing peer only (sync-lint ui-cache, ISSUES
+        // #235). In the interface it does nothing now; the simulation's next work scan or the toil finishes it.
+        var finish = AccessTools.DeclaredMethod(recordType, "TryFinishHaulJob");
+        if (finish != null)
+            PatchingUtilities.PatchCancelInInterface(finish);
+        else
+            Log.Warning("MPCompat :: Haul Explicitly Reborn - could not find InventoryRecord_DesignatorHaulExplicitly:TryFinishHaulJob, interface job probes keep finishing records locally");
+
+        // GameComponent_HaulExplicitly.ExposeData runs every map manager's CleanGarbage while saving: done records
+        // are finished (leftovers leave the haul and are unforbidden) and data without open records are removed. In
+        // MP only the host saves (autosave, manual save); every peer saves only for a join point (MP's SaveAndReload,
+        // `reloading`). On the host alone that freed leftovers, and the removed data's dictionary slot took the next
+        // designation, so HaulableThings - WorkGiver_HaulExplicitly's scan order, closest-thing ties - and the next
+        // data ID differed from the clients'. Cleaned only during MP's reload in MP.
+        var reloadingField = AccessTools.DeclaredField(AccessTools.TypeByName("Multiplayer.Client.Multiplayer"), "reloading");
+        var cleanGarbage = AccessTools.DeclaredMethod(AccessTools.TypeByName("HaulExplicitly.JobManager_DesignatorHaulExplicitly"), "CleanGarbage");
+        if (reloadingField == null || cleanGarbage == null)
+            Log.Error("MPCompat :: Haul Explicitly Reborn - could not find Multiplayer.reloading or JobManager_DesignatorHaulExplicitly:CleanGarbage, host saves keep finishing hauls on the host alone");
+        else
+        {
+            mpReloading = AccessTools.StaticFieldRefAccess<bool>(reloadingField);
+            MpCompat.harmony.Patch(cleanGarbage, prefix: new HarmonyMethod(typeof(HaulExplicitlyReborn), nameof(PreJobManagerCleanGarbage)));
+        }
 
         cancelCommandType = AccessTools.TypeByName("HaulExplicitly.Gizmo.Command_Cancel_HaulExplicitly");
         if (cancelCommandType != null)
@@ -116,6 +143,8 @@ public class HaulExplicitlyReborn
             designatorDataField.SetValue(null, data);
         }
     }
+
+    private static bool PreJobManagerCleanGarbage() => !MP.IsInMultiplayer || mpReloading();
 
     private static void PreTryMakeDestinations(object __instance, ref Vector3 __0)
     {
