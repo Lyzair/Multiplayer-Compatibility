@@ -1165,5 +1165,118 @@ namespace Multiplayer.Compat
         }
 
         #endregion
+
+        #region Peer-local saves
+
+        // Multiplayer saves on every peer at the same tick only for a join point (SaveAndReload, Multiplayer.reloading).
+        // An autosave (host) or a player's own Save (any peer, Esc menu) runs ExposeData in Saving mode on that one peer,
+        // so save-time cleanup that changes live state (pruning collections, nulling references, resetting flags) runs
+        // there alone. See the workspace note mp-save-path-desyncs.
+
+        private static AccessTools.FieldRef<bool> mpReloading;
+        private static bool mpReloadingResolved;
+        private static readonly Dictionary<MethodBase, FieldInfo[]> keptFields = new();
+
+        /// <summary>True while ExposeData runs for a save made by this peer alone: in multiplayer, saving, outside Multiplayer's join point reload.</summary>
+        public static bool IsPeerLocalSave
+        {
+            get
+            {
+                if (Scribe.mode != LoadSaveMode.Saving || !MP.IsInMultiplayer)
+                    return false;
+                if (!mpReloadingResolved)
+                {
+                    mpReloadingResolved = true;
+                    var field = AccessTools.DeclaredField(AccessTools.TypeByName("Multiplayer.Client.Multiplayer"), "reloading");
+                    if (field != null)
+                        mpReloading = AccessTools.StaticFieldRefAccess<bool>(field);
+                    else
+                        Log.Error("MPCompat :: Multiplayer.reloading not found, every multiplayer save is treated as a peer-local save");
+                }
+                return mpReloading == null || !mpReloading();
+            }
+        }
+
+        /// <summary>Skips a method (save-time cleanup called from ExposeData) while this peer saves alone. It still runs outside saving, in single player and at join points.</summary>
+        public static void PatchSkipDuringPeerLocalSave(MethodBase method)
+        {
+            if (method == null)
+            {
+                Log.Error($"({nameof(PatchingUtilities)}) {nameof(PatchSkipDuringPeerLocalSave)}: method is null");
+                return;
+            }
+            MpCompat.harmony.Patch(method, prefix: new HarmonyMethod(typeof(PatchingUtilities), nameof(SkipDuringPeerLocalSavePrefix)));
+        }
+
+        private static bool SkipDuringPeerLocalSavePrefix() => !IsPeerLocalSave;
+
+        /// <summary>
+        /// Keeps the live values of fields an ExposeData method prunes or resets while saving, during a peer-local save:
+        /// a collection field (anything with a copy constructor from itself, like List, HashSet, Dictionary) is swapped
+        /// for a shallow copy before the method runs, so the cleanup prunes and saves the copy, and the original is put
+        /// back afterwards (Dictionary/HashSet keep their slot layout, so later insertion order matches the other peers);
+        /// any other field gets its value restored afterwards.
+        /// </summary>
+        public static void PatchKeepFieldsDuringPeerLocalSave(MethodBase exposeMethod, params string[] fieldNames)
+        {
+            if (exposeMethod == null)
+            {
+                Log.Error($"({nameof(PatchingUtilities)}) {nameof(PatchKeepFieldsDuringPeerLocalSave)}: method is null ({string.Join(", ", fieldNames)})");
+                return;
+            }
+
+            var fields = new List<FieldInfo>();
+            foreach (var name in fieldNames)
+            {
+                var field = AccessTools.Field(exposeMethod.DeclaringType, name);
+                if (field == null)
+                    Log.Error($"({nameof(PatchingUtilities)}) {nameof(PatchKeepFieldsDuringPeerLocalSave)}: no field {exposeMethod.DeclaringType}.{name}");
+                else
+                    fields.Add(field);
+            }
+            if (fields.Count == 0)
+                return;
+
+            keptFields[exposeMethod] = fields.ToArray();
+            MpCompat.harmony.Patch(exposeMethod,
+                prefix: new HarmonyMethod(typeof(PatchingUtilities), nameof(KeepFieldsPrefix)),
+                finalizer: new HarmonyMethod(typeof(PatchingUtilities), nameof(KeepFieldsFinalizer)));
+        }
+
+        private static void KeepFieldsPrefix(object __instance, MethodBase __originalMethod, ref object[] __state)
+        {
+            if (!IsPeerLocalSave || !keptFields.TryGetValue(__originalMethod, out var fields))
+                return;
+
+            __state = new object[fields.Length];
+            for (var i = 0; i < fields.Length; i++)
+            {
+                var field = fields[i];
+                var target = field.IsStatic ? null : __instance;
+                var value = field.GetValue(target);
+                __state[i] = value;
+                if (value is IEnumerable and not string)
+                {
+                    var type = value.GetType();
+                    if (type.GetConstructor([type]) != null)
+                        field.SetValue(target, Activator.CreateInstance(type, value));
+                    else if (type.GetInterfaces().FirstOrDefault(t => t.IsGenericType && t.GetGenericTypeDefinition() == typeof(IEnumerable<>)) is { } enumerable
+                             && type.GetConstructor([enumerable]) != null)
+                        field.SetValue(target, Activator.CreateInstance(type, value));
+                }
+            }
+        }
+
+        private static Exception KeepFieldsFinalizer(Exception __exception, object __instance, MethodBase __originalMethod, object[] __state)
+        {
+            if (__state != null && keptFields.TryGetValue(__originalMethod, out var fields))
+            {
+                for (var i = 0; i < fields.Length; i++)
+                    fields[i].SetValue(fields[i].IsStatic ? null : __instance, __state[i]);
+            }
+            return __exception;
+        }
+
+        #endregion
     }
 }
