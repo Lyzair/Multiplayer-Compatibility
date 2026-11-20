@@ -51,7 +51,37 @@ public class ResearchReinvented
         if (generate == null)
             Log.Warning("MPCompat :: Research Reinvented - could not find ResearchOpportunityManager:GenerateOpportunities, the interface keeps generating opportunities");
         else
-            MpCompat.harmony.Patch(generate, prefix: new HarmonyMethod(typeof(ResearchReinvented), nameof(NoGenerationInInterface)));
+        {
+            // Project-keyed caches (each analysis work giver's MatchingOpportunities, PrototypeUtilities.
+            // PrototypeOpportunities, the Buildable/Recipe/ThingDef prototype maps) are rebuilt only when the research
+            // project differs from the one they were built for. With the interface not regenerating, a float menu,
+            // the architect menu or a bill list drawn between a project change and the next tick (typically while
+            // paused) built them for the new project from the old project's opportunity list - on that peer only - and
+            // they stayed stale there until the next project change: research / analysis job choice, prototype bills
+            // (Bill.PawnAllowedToStartAnew) and prototype construction completion then differed between peers (ISSUES
+            // #471). Every peer drops them whenever the simulation (re)generates opportunities, and on game
+            // load (StartupChecks) - the prototype maps are statics that RR itself never clears, so a joining client
+            // could keep maps of an earlier game for the same project.
+            foreach (var name in new[] { "BuildableDefExtensions", "RecipeDefExtensions", "ThingDefExtensions" })
+            {
+                var field = AccessTools.DeclaredField($"PeteTimesSix.ResearchReinvented.Extensions.{name}:cacheBuiltForProject");
+                if (field == null)
+                    Log.Warning($"MPCompat :: Research Reinvented - could not find {name}.cacheBuiltForProject, its prototype map can stay stale on one peer after a project change");
+                else
+                    prototypeMapProjectFields.Add(field);
+            }
+            clearCachesForGeneration = AccessTools.DeclaredMethod("PeteTimesSix.ResearchReinvented.Utilities.CacheClearer:ClearCaches");
+            if (clearCachesForGeneration == null)
+                Log.Warning("MPCompat :: Research Reinvented - could not find CacheClearer:ClearCaches, work-giver opportunity caches can stay stale on one peer after a project change");
+            MpCompat.harmony.Patch(generate,
+                prefix: new HarmonyMethod(typeof(ResearchReinvented), nameof(NoGenerationInInterface)),
+                postfix: new HarmonyMethod(typeof(ResearchReinvented), nameof(DropProjectCachesAfterGeneration)));
+            var startupChecks = AccessTools.DeclaredMethod("PeteTimesSix.ResearchReinvented.Managers.ResearchOpportunityManager:StartupChecks");
+            if (startupChecks == null)
+                Log.Warning("MPCompat :: Research Reinvented - could not find ResearchOpportunityManager:StartupChecks, prototype maps are not dropped on load");
+            else
+                MpCompat.harmony.Patch(startupChecks, postfix: new HarmonyMethod(typeof(ResearchReinvented), nameof(DropProjectCachesAfterGeneration)));
+        }
 
         // The research tab calls ResearchOpportunityManager.DelayedRegeneration when a shown category has no totals
         // store (for a moment after every project change, since the interface does not regenerate - see above). It
@@ -182,6 +212,19 @@ public class ResearchReinvented
     private static List<ILoadReferenceable> SortByUniqueLoadID(IEnumerable<ILoadReferenceable> list) => list.OrderBy(a => a.GetUniqueLoadID()).ToList();
 
     private static bool NoGenerationInInterface() => !MP.IsInMultiplayer || !MP.InInterface;
+
+    private static readonly List<FieldInfo> prototypeMapProjectFields = new();
+    private static MethodInfo clearCachesForGeneration;
+
+    private static void DropProjectCachesAfterGeneration(bool __runOriginal)
+    {
+        if (!__runOriginal || !MP.IsInMultiplayer)
+            return;
+
+        clearCachesForGeneration?.Invoke(null, null);
+        foreach (var field in prototypeMapProjectFields)
+            field.SetValue(null, null);
+    }
 
     private static bool NoRegenerationInInterface(ref bool __result)
     {
