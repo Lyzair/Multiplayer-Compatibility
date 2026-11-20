@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using HarmonyLib;
 using Multiplayer.API;
 using Verse;
@@ -98,6 +99,8 @@ public class ItemizationOverhaul
                 finalizer: new HarmonyMethod(typeof(ItemizationOverhaul), nameof(PostStartCleanse)));
         }
 
+        SetUpRelicName(compAffixesType);
+
         SetUpAuraShareCache();
     }
 
@@ -118,6 +121,53 @@ public class ItemizationOverhaul
             return;
 
         MP.WatchEnd();
+    }
+
+    // CompAffixes.EnsureRelicName - see SetUpRelicName.
+    private static FastInvokeHandler ensureRelicName;
+    private static AccessTools.FieldRef<object, bool> relicTierField;
+    private static AccessTools.FieldRef<object, string> relicNameField;
+    private static readonly HashSet<ThingComp> RelicNameRequested = new();
+
+    private static void SetUpRelicName(Type compAffixesType)
+    {
+        // CompAffixes.TransformLabel and the RelicName getter call EnsureRelicName, which gives a relic-tier item
+        // without a name one from RelicNameGen (Verse.Rand) and stores it in the saved relicName. Every roll path
+        // names relic-tier items itself, but an item that reaches relic tier without a name (compact-string loads,
+        // other modules setting the tier) got its name from whichever peer drew its label first - a different
+        // name per peer and a Rand draw on that peer only, or later in simulation on the others. In MP interface
+        // code the name is not drawn locally; the first such read sends a synced EnsureRelicName instead.
+        var method = compAffixesType == null ? null : AccessTools.DeclaredMethod(compAffixesType, "EnsureRelicName");
+        var relicTier = compAffixesType == null ? null : AccessTools.DeclaredField(compAffixesType, "relicTier");
+        var relicName = compAffixesType == null ? null : AccessTools.DeclaredField(compAffixesType, "relicName");
+        if (method == null || relicTier == null || relicName == null)
+        {
+            Log.Warning("MPCompat :: Itemization Overhaul - could not find CompAffixes.EnsureRelicName/relicTier/relicName, relic names stay drawn from the interface");
+            return;
+        }
+
+        ensureRelicName = MethodInvoker.GetHandler(method);
+        relicTierField = AccessTools.FieldRefAccess<object, bool>(relicTier);
+        relicNameField = AccessTools.FieldRefAccess<object, string>(relicName);
+        MpCompat.harmony.Patch(method, prefix: new HarmonyMethod(typeof(ItemizationOverhaul), nameof(PreEnsureRelicName)));
+        MP.RegisterSyncMethod(typeof(ItemizationOverhaul), nameof(SyncedEnsureRelicName));
+    }
+
+    private static bool PreEnsureRelicName(ThingComp __instance)
+    {
+        if (!MP.IsInMultiplayer || !MP.InInterface)
+            return true;
+
+        if (__instance?.parent != null && relicTierField(__instance) && string.IsNullOrEmpty(relicNameField(__instance)) &&
+            RelicNameRequested.Add(__instance))
+            SyncedEnsureRelicName(__instance);
+        return false;
+    }
+
+    private static void SyncedEnsureRelicName(ThingComp comp)
+    {
+        if (comp?.parent != null && !comp.parent.Destroyed)
+            ensureRelicName(comp);
     }
 
     private static void SetUpAuraShareCache()
