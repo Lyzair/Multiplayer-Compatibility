@@ -95,8 +95,21 @@ public class ElosthsMacromanagement
                      nameof(SyncedOrderRemovalContext), nameof(SyncedCancelRemovalContext), nameof(SyncedCancelAdding),
                      nameof(SyncedExecuteSpec), nameof(SyncedExecuteContext), nameof(SyncedReconstructQueue),
                      nameof(SyncedSetSpec), nameof(SyncedSetMoralGuideContext),
+                     nameof(SyncedExecuteTask), nameof(SyncedSetHemogenSuspended),
                  })
             MP.RegisterSyncMethod(typeof(ElosthsMacromanagement), name);
+
+        // The main tab's "suspend cleaning before action for two hours" / "resume" float-menu options (offered when
+        // a CleanBefore* sub-mod is active) set the component's suspension tick on the clicking peer only, while the
+        // CleanBefore* MakeNewToils patches read CanCleanBeforeJob in simulation (clean-first toils on one peer).
+        foreach (var name in new[] { "SuspendCleaningBeforeJobForTwoHours", "ResumeCleaningBeforeJob" })
+        {
+            var method = AccessTools.DeclaredMethod(gameComponentType, name, Type.EmptyTypes);
+            if (method == null)
+                Log.Warning($"MPCompat :: Elosth's Macromanagement - could not find GameComponent_Macromanagement.{name}, it stays unsynced");
+            else
+                MP.RegisterSyncMethod(method);
+        }
 
         var self = typeof(ElosthsMacromanagement);
         LongEventHandler.ExecuteWhenFinished(() =>
@@ -141,6 +154,7 @@ public class ElosthsMacromanagement
 
             PatchRitualDialogs(unavailableSubMods);
             PatchSpecEdits(specType, unavailableSubMods);
+            PatchDirectTaskActions(taskType, unavailableSubMods);
         });
 
         void PatchSpecOrder(MethodBase method, string prefixName)
@@ -273,7 +287,7 @@ public class ElosthsMacromanagement
             return;
         // Every event type counts: RimBridge's synthetic clicks rewrite Event.current to MouseDown/MouseUp at the
         // control during whichever pass reaches it (often Repaint), so filtering by the UI root's event type missed
-        // them (ISSUES #443). The snapshot is taken once per frame and reused by the frame's later events - simulation
+        // them (ISSUES #453). The snapshot is taken once per frame and reused by the frame's later events - simulation
         // and synced commands run in Update, between frames, and every revert below restores the snapshot state.
         if (!ModWindowOpen())
         {
@@ -406,6 +420,115 @@ public class ElosthsMacromanagement
                 if (filterList != null)
                     list.AddRange(filterList);
             }
+        });
+
+    // Task actions outside the patched GUI paths. The main tab's actions menu ("execute all map tasks on the current
+    // map", "execute all pawn tasks on this pawn") calls ATask.Execute on every listed task straight from the float-menu
+    // option, so designations, zone sowing/fishing switches, composter, permit and ritual use, deathrest and hemogen
+    // bills ran on the clicking peer only (the per-task execute button goes through the patched ATaskGUI.Execute).
+    // QueueHemogenExtraction's "suspend for a day" / "resume" buttons write the context's saved suspension tick, which
+    // the task reads in the tick; contexts other than the moral guide's are not in the settings snapshot. In MP
+    // interface code both are sent as synced calls naming the task by spec id, context map/pawn and its position among
+    // the spec's tasks with that context.
+    private static MethodInfo taskExecuteMethod;
+    private static Type hemogenContextType;
+    private static MethodInfo hemogenSuspendMethod;
+    private static MethodInfo hemogenResumeMethod;
+
+    private static void PatchDirectTaskActions(Type taskType, HashSet<string> unavailableSubMods)
+    {
+        taskExecuteMethod = AccessTools.Method(taskType, "Execute", Type.EmptyTypes);
+        foreach (var type in taskType.AllSubclassesNonAbstract().Where(t => !unavailableSubMods.Contains(t.Namespace)))
+        {
+            var execute = AccessTools.DeclaredMethod(type, "Execute", Type.EmptyTypes);
+            if (execute != null && !execute.IsAbstract)
+                MpCompat.harmony.Patch(execute, prefix: new HarmonyMethod(typeof(ElosthsMacromanagement), nameof(PreTaskExecute)));
+        }
+
+        hemogenContextType = AccessTools.TypeByName("Elosth.Macromanagement.QueueHemogenExtraction.Context");
+        if (hemogenContextType == null || unavailableSubMods.Contains(hemogenContextType.Namespace))
+            return;
+        hemogenSuspendMethod = AccessTools.DeclaredMethod(hemogenContextType, "SuspendForDay", Type.EmptyTypes);
+        hemogenResumeMethod = AccessTools.DeclaredMethod(hemogenContextType, "Resume", Type.EmptyTypes);
+        if (hemogenSuspendMethod == null || hemogenResumeMethod == null)
+        {
+            Log.Warning("MPCompat :: Elosth's Macromanagement - could not find QueueHemogenExtraction.Context.SuspendForDay/Resume, the hemogen suspension stays unsynced");
+            return;
+        }
+
+        MpCompat.harmony.Patch(hemogenSuspendMethod, prefix: new HarmonyMethod(typeof(ElosthsMacromanagement), nameof(PreHemogenSuspend)));
+        MpCompat.harmony.Patch(hemogenResumeMethod, prefix: new HarmonyMethod(typeof(ElosthsMacromanagement), nameof(PreHemogenResume)));
+    }
+
+    private static IEnumerable<object> TasksOf(object manager, object spec)
+    {
+        if (BySpec(manager)[spec] is IEnumerable tasks)
+            foreach (var task in tasks)
+                yield return task;
+
+        foreach (var task in ToAdd(manager))
+            if (SpecOf(task) == spec)
+                yield return task;
+    }
+
+    private static bool TaskMatches(object task, Map map, Pawn pawn)
+    {
+        var context = ContextOf(task);
+        return context == null ? map == null && pawn == null : ContextMatches(context, map, pawn);
+    }
+
+    private static bool PreTaskExecute(object __instance)
+    {
+        if (!ShouldSync())
+            return true;
+
+        var manager = TaskManager;
+        var spec = SpecOf(__instance);
+        if (manager == null || spec == null)
+        {
+            Log.ErrorOnce($"MPCompat :: Elosth's Macromanagement - a {__instance.GetType().FullName} executed from the interface has no spec or task manager, skipped", 0x4D41434F);
+            return false;
+        }
+
+        var context = ContextOf(__instance);
+        var map = context == null ? null : ContextMap(context);
+        var pawn = context == null ? null : ContextPawn(context);
+        var ordinal = TasksOf(manager, spec).Where(task => TaskMatches(task, map, pawn)).ToList().IndexOf(__instance);
+        if (ordinal >= 0)
+            SyncedExecuteTask(specUniqueIdField(spec), map, pawn, ordinal);
+        return false;
+    }
+
+    private static void SyncedExecuteTask(string specId, Map map, Pawn pawn, int ordinal)
+        => WithSpec(specId, spec =>
+        {
+            var task = TasksOf(TaskManager, spec).Where(t => TaskMatches(t, map, pawn)).ElementAtOrDefault(ordinal);
+            if (task != null)
+                taskExecuteMethod.Invoke(task, Array.Empty<object>());
+        });
+
+    private static bool PreHemogenSuspend(object __instance) => RedirectHemogenSuspension(__instance, true);
+
+    private static bool PreHemogenResume(object __instance) => RedirectHemogenSuspension(__instance, false);
+
+    private static bool RedirectHemogenSuspension(object context, bool suspend)
+    {
+        if (!ShouldSync())
+            return true;
+
+        var manager = TaskManager;
+        var spec = manager == null ? null : AllSpecs(manager).FirstOrDefault(s => ContextsOf(manager, s).Contains(context));
+        if (spec != null)
+            SyncedSetHemogenSuspended(specUniqueIdField(spec), ContextMap(context), suspend);
+        return false;
+    }
+
+    private static void SyncedSetHemogenSuspended(string specId, Map map, bool suspend)
+        => WithSpec(specId, spec =>
+        {
+            var context = FindContext(TaskManager, spec, map, null);
+            if (context != null && hemogenContextType.IsInstanceOfType(context))
+                (suspend ? hemogenSuspendMethod : hemogenResumeMethod).Invoke(context, Array.Empty<object>());
         });
 
     private static void InvalidateSpecCaches(object spec)
