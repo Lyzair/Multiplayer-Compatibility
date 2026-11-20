@@ -246,6 +246,39 @@ public class RimpsychePersonalityCore
         else
             MpCompat.harmony.Patch(interestsGetter,
                 prefix: new HarmonyMethod(typeof(RimpsychePersonalityCore), nameof(PreInterestsGetter)));
+
+        // Pawn_InterestTracker.GetOrGenerateInterestScore rolls (Rand.Range) and stores a score for an interest the saved
+        // tracker has no entry for - an interest added after the save (Rimpsyche update, a compat sub-mod like Talking
+        // Isn't Everything) or a pawn whose psyche was injected from a preset made without it. The first reader is
+        // usually the psyche card / edit popup (GenerateSortedInterestData reads every interest), so that peer stored its
+        // own roll and the others rolled theirs later in simulation (conversation topics, interest-weighted opinions).
+        // In MP the roll is made on a state seeded from the pawn and the interest name: every peer and every caller
+        // (interface, simulation, the throwaway interface trackers) gets the same score.
+        var generateInterestScore = AccessTools.DeclaredMethod(interestTrackerType, "GenerateInterestScore");
+        if (generateInterestScore == null)
+            Log.Warning("MPCompat :: Rimpsyche - could not find Pawn_InterestTracker.GenerateInterestScore, a missing interest score is rolled by its first reader");
+        else
+            MpCompat.harmony.Patch(generateInterestScore,
+                prefix: new HarmonyMethod(typeof(RimpsychePersonalityCore), nameof(PreGenerateInterestScore)),
+                finalizer: new HarmonyMethod(typeof(RimpsychePersonalityCore), nameof(FinalizeGenerateInterestScore)));
+    }
+
+    private static void PreGenerateInterestScore(object __instance, string __0, ref bool __state)
+    {
+        __state = false;
+        if (!MP.IsInMultiplayer)
+            return;
+
+        var pawn = interestTrackerPawnField(__instance);
+        Rand.PushState(Gen.HashCombineInt(pawn?.thingIDNumber ?? 0, GenText.StableStringHash(__0 ?? string.Empty)));
+        __state = true;
+    }
+
+    private static Exception FinalizeGenerateInterestScore(Exception __exception, bool __state)
+    {
+        if (__state)
+            Rand.PopState();
+        return __exception;
     }
 
     private static bool PrePersonalityGetter(ThingComp __instance, ref object __result)
