@@ -90,6 +90,14 @@ namespace Multiplayer.Compat
                 prefix: new HarmonyMethod(typeof(Gastronomy), nameof(PreServeJobOnThing)),
                 finalizer: new HarmonyMethod(typeof(Gastronomy), nameof(FinalizeServeJobOnThing)));
 
+            // RestaurantUtility.IsRegionDangerous caches (pawn, region) -> danger until the next rare tick and every
+            // waiter/patron work giver reads it in simulation. The alerts readout (Alert_RoyalNoAcceptableFood ->
+            // FindDiningSpotsFor) and float-menu probes fill it from the interface at their own moment, so a peer's
+            // entry could hold a danger sampled ticks earlier than the entry the other peers compute in simulation.
+            // In the interface the answer comes from the cache when simulation put it there, else is computed and not stored.
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(typeof(RestaurantUtility), nameof(RestaurantUtility.IsRegionDangerous)),
+                prefix: new HarmonyMethod(typeof(Gastronomy), nameof(PreIsRegionDangerous)));
+
             // Ensure filters always initialized
             MpCompat.harmony.Patch(AccessTools.Constructor(typeof(RestaurantMenu)),
                 postfix: new HarmonyMethod(typeof(Gastronomy), nameof(PostRestaurantMenuConstructor)));
@@ -287,6 +295,22 @@ namespace Multiplayer.Compat
             }
 
             return __exception;
+        }
+
+        private static readonly AccessTools.FieldRef<Dictionary<Pair<Pawn, Region>, bool>> dangerousRegionsCache =
+            AccessTools.StaticFieldRefAccess<Dictionary<Pair<Pawn, Region>, bool>>(AccessTools.DeclaredField(typeof(RestaurantUtility), "dangerousRegionsCache"));
+
+        private static bool PreIsRegionDangerous(Pawn pawn, Danger maxDanger, Region region, ref bool __result)
+        {
+            if (!InInterface)
+                return true;
+
+            region ??= pawn.GetRegion();
+            if (dangerousRegionsCache().TryGetValue(new Pair<Pawn, Region>(pawn, region), out var cached))
+                __result = cached;
+            else
+                __result = region.DangerFor(pawn) > maxDanger;
+            return false;
         }
 
         private static bool PreSetRestaurant(object newRestaurant)
