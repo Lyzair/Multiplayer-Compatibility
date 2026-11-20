@@ -189,6 +189,19 @@ namespace Multiplayer.Compat
         {
             if (!MP.IsInMultiplayer || !MP.InInterface)
                 return true;
+            try
+            {
+                return MirrorFromInterface(__instance, sourceBill);
+            }
+            catch (System.Exception e)
+            {
+                Log.ErrorOnce($"MPCompat :: ImprovedWorkbenches - linked-bill mirror check failed: {e}", 0x4B57D3);
+                return false;
+            }
+        }
+
+        private static bool MirrorFromInterface(object __instance, Bill_Production sourceBill)
+        {
             if (sourceBill == null || getBillSetContainingMethod?.Invoke(__instance, new object[] { sourceBill }) == null)
                 return false;
 
@@ -260,22 +273,40 @@ namespace Multiplayer.Compat
 
         // --- CountAway / isRestricted ---
 
-        private static void PreDrawFilters(Dialog_BillConfig __instance)
+        // DrawFilters is the mod's static helper DrawFilters(Dialog_BillConfig __instance, Rect inRect): its first
+        // parameter is merely named __instance, which Harmony 3 binds to the (null) instance of a static method -
+        // the dialog has to come from __args. Both halves swallow their own failures: an exception escaping here
+        // runs out of Dialog_BillConfig.DoWindowContents past Multiplayer's ThingFilterMarkers postfix, leaving its
+        // filter context set, and every later frame then throws "Thing filter context already set!".
+        private static void PreDrawFilters(object[] __args)
         {
-            watchedBill = billField.GetValue(__instance) as Bill_Production;
-            watchedWorkTable = Find.Selector?.SingleSelectedThing as Building_WorkTable;
-
-            if (watchedBill != null)
+            watchedBill = null;
+            watchedWorkTable = null;
+            try
             {
-                var extendedData = getOrCreateExtendedDataMethod.Invoke(ExtendedBillDataStorageInstance, new object[] { watchedBill });
-                oldCountAway = countAwayField(extendedData);
+                if (!MP.IsInMultiplayer || __args == null || __args.Length == 0 || __args[0] is not Dialog_BillConfig dialog)
+                    return;
+
+                watchedBill = billField?.GetValue(dialog) as Bill_Production;
+                watchedWorkTable = Find.Selector?.SingleSelectedThing as Building_WorkTable;
+
+                if (watchedBill != null && ExtendedBillDataStorageInstance is { } storage &&
+                    getOrCreateExtendedDataMethod.Invoke(storage, new object[] { watchedBill }) is { } extendedData)
+                    oldCountAway = countAwayField(extendedData);
+                else
+                    watchedBill = null;
+
+                if (watchedWorkTable != null && WorktableRestrictionDataStorageInstance is { } restrictionStorage &&
+                    getWorktableRestrictionDataMethod.Invoke(restrictionStorage, new object[] { watchedWorkTable.thingIDNumber }) is { } restrictionData)
+                    oldIsRestricted = isRestrictedField(restrictionData);
+                else
+                    watchedWorkTable = null;
             }
-
-            if (watchedWorkTable != null)
+            catch (System.Exception e)
             {
-                var restrictionData = getWorktableRestrictionDataMethod.Invoke(WorktableRestrictionDataStorageInstance,
-                    new object[] { watchedWorkTable.thingIDNumber });
-                oldIsRestricted = isRestrictedField(restrictionData);
+                watchedBill = null;
+                watchedWorkTable = null;
+                Log.ErrorOnce($"MPCompat :: ImprovedWorkbenches - DrawFilters prefix failed, CountAway/isRestricted stay unsynced for this frame: {e}", 0x4B57D1);
             }
         }
 
@@ -284,21 +315,32 @@ namespace Multiplayer.Compat
             if (!MP.IsInMultiplayer)
                 return;
 
-            if (watchedBill != null)
+            try
             {
-                var extendedData = getOrCreateExtendedDataMethod.Invoke(ExtendedBillDataStorageInstance, new object[] { watchedBill });
-                var newCountAway = countAwayField(extendedData);
-                if (newCountAway != oldCountAway)
-                    SyncedSetCountAway(watchedBill, newCountAway);
-            }
+                if (watchedBill != null && ExtendedBillDataStorageInstance is { } storage &&
+                    getOrCreateExtendedDataMethod.Invoke(storage, new object[] { watchedBill }) is { } extendedData)
+                {
+                    var newCountAway = countAwayField(extendedData);
+                    if (newCountAway != oldCountAway)
+                        SyncedSetCountAway(watchedBill, newCountAway);
+                }
 
-            if (watchedWorkTable != null)
+                if (watchedWorkTable != null && WorktableRestrictionDataStorageInstance is { } restrictionStorage &&
+                    getWorktableRestrictionDataMethod.Invoke(restrictionStorage, new object[] { watchedWorkTable.thingIDNumber }) is { } restrictionData)
+                {
+                    var newIsRestricted = isRestrictedField(restrictionData);
+                    if (newIsRestricted != oldIsRestricted)
+                        SyncedSetIsRestricted(watchedWorkTable, newIsRestricted);
+                }
+            }
+            catch (System.Exception e)
             {
-                var restrictionData = getWorktableRestrictionDataMethod.Invoke(WorktableRestrictionDataStorageInstance,
-                    new object[] { watchedWorkTable.thingIDNumber });
-                var newIsRestricted = isRestrictedField(restrictionData);
-                if (newIsRestricted != oldIsRestricted)
-                    SyncedSetIsRestricted(watchedWorkTable, newIsRestricted);
+                Log.ErrorOnce($"MPCompat :: ImprovedWorkbenches - DrawFilters postfix failed: {e}", 0x4B57D2);
+            }
+            finally
+            {
+                watchedBill = null;
+                watchedWorkTable = null;
             }
         }
 
