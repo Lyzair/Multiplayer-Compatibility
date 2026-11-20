@@ -1,4 +1,4 @@
-using HarmonyLib;
+﻿using HarmonyLib;
 using Multiplayer.API;
 using Verse;
 
@@ -46,6 +46,25 @@ namespace Multiplayer.Compat
             // Ordinal 0 = the sole action lambda in GetGizmos (`<GetGizmos>b__0_0`), confirmed via
             // monodis against the built OutlandGenes.dll.
             MpCompat.RegisterLambdaMethod(type, "GetGizmos", 0);
+
+            // DEV gizmos (DebugSettings.ShowDevGizmos): Hatch Now (0) / Regenerate Child (1) on Comp_HumanoidHatcher,
+            // Hatch on Comp_XenotypeHatcher, Unleash Parasite on Hediff_Implanted. Each replaces pawns and hediffs
+            // from the clicking peer only; synced for dev mode.
+            foreach (var (typeName, method, ordinals) in new[]
+                     {
+                         ("OutlandGenes.Comp_HumanoidHatcher", "CompGetGizmosExtra", new[] { 0, 1 }),
+                         ("OutlandGenes.Comp_XenotypeHatcher", "CompGetGizmosExtra", new[] { 0 }),
+                         ("OutlandGenes.Hediff_Implanted", "GetGizmos", new[] { 0 }),
+                     })
+            {
+                if (AccessTools.TypeByName(typeName) is { } devType)
+                {
+                    foreach (var sync in MpCompat.RegisterLambdaMethod(devType, method, ordinals))
+                        sync.SetDebugOnly();
+                }
+                else
+                    Log.Warning($"MPCompat :: OutlandGenetics - could not find type {typeName}, its DEV gizmos stay unsynced");
+            }
         }
     }
 }
