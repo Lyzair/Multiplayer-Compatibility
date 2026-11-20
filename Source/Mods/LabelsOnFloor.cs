@@ -12,7 +12,7 @@ namespace Multiplayer.Compat
     // every player (sync-lint sim-view, ISSUES #192). The designator runs locally on the clicking peer instead.
     // The custom labels, colours and offsets stay per-player (the mod's world components only drive drawing), but
     // renaming a zone also writes the vanilla Zone.label, saved shared state that the dialog set on the renaming peer
-    // alone (ISSUES #495): the final label is sent as a synced call when the dialog closes.
+    // alone (ISSUES #496): the final label is sent as a synced call when the dialog closes.
     [MpCompatFor("falconne.LabelsOnFloor")]
     public class LabelsOnFloor
     {
