@@ -35,6 +35,11 @@ namespace Multiplayer.Compat
     // TryCancelFillHole is overloaded (a parameterless one and a `string reason = ""` one);
     // the gizmo binds `action = new Action(TryCancelFillHole)`, which the compiler resolves
     // to the parameterless overload - disambiguate with an explicit empty argTypes array.
+    //
+    // FloatMenuOptionProvider_MadnessTrade ("Trade sanity for madness" on a pawn with sanity loss) starts a random mental
+    // state and removes the sanity loss hediff from its option lambda on the clicking peer only. The provider only applies
+    // when Call of Cthulhu - Cults is not loaded (Cults offers its own option, synced in CoCCults); synced as a delegate
+    // for modlists without Cults.
     [MpCompatFor("zal.cocch")]
     public class CosmicHorrorsContinued
     {
@@ -51,6 +56,12 @@ namespace Multiplayer.Compat
             MP.RegisterSyncMethod(type, "TryCancelFillHole", new SyncType[0]);
             MP.RegisterSyncMethod(type, "TryCancelSacrifice", new SyncType[] { typeof(string) });
             MP.RegisterSyncMethod(type, "TrySacrificePrisoner", new SyncType[] { typeof(Pawn) });
+
+            var madnessType = AccessTools.TypeByName("CosmicHorror.FloatMenuOptionProvider_MadnessTrade");
+            if (madnessType == null)
+                Log.Warning("MPCompat :: CosmicHorrorsContinued - could not find CosmicHorror.FloatMenuOptionProvider_MadnessTrade, trading sanity for madness will not be synced");
+            else
+                MpCompat.RegisterLambdaDelegate(madnessType, "MakeOption", 0);
         }
     }
 }
