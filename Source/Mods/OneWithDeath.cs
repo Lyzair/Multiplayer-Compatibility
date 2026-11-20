@@ -115,8 +115,13 @@ namespace Multiplayer.Compat
     //   simulation the Guid is drawn from Verse.Rand instead; in the interface and outside MP it
     //   stays Guid.NewGuid. ExposeData's legacy-save fallback is left alone (a join loads the
     //   host's save, which already carries the id).
-    // Not synced, by design: Dialog_ManageUndeadGenes and the colonist-bar hide toggles edit mod
-    // settings (local per player); saved-soul files on disk stay per machine.
+    // Not synced, by design: the colonist-bar hide toggles (Dialog_NecromancerGroupSettings,
+    // Dialog_ShamblerSettings) write per-player view settings read only by the colonist bar.
+    // Dialog_ManageUndeadGenes edits the undead gene add/remove lists that the raise-undead
+    // abilities read in simulation, but it opens only from the mod settings window, like every
+    // other simulation-relevant setting of this mod (control multiplier, ...): the join compares
+    // the file, an edit mid-session is the generic settings-changed-in-play case. The settings
+    // file stays compared (not on the ignored-config list). Saved-soul files on disk stay per machine.
     [MpCompatFor("6224y.onewithdeath")]
     public class OneWithDeath
     {
