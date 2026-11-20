@@ -7,8 +7,9 @@ namespace Multiplayer.Compat;
 
 /// <summary>Nice Health Tab by Andromeda</summary>
 /// <remarks>
-/// The mod ships its own sync layer (<c>NHTSync</c>) covering self-tend, food policy, bill
-/// suspension, medical bill reordering and the Auto Extract Genes toggle, and its surgery add and
+/// The 1.6 build ships its own sync layer (<c>NHTSync</c>) covering self-tend, food policy, bill
+/// suspension, medical bill reordering and the Auto Extract Genes toggle; the 1.7 build has the same
+/// setters without any Multiplayer API, so they are synced here. Its surgery add and
 /// delete paths go through <c>HealthCardUtility.CreateSurgeryBill</c> and <c>BillStack.Delete</c>,
 /// which Multiplayer already syncs. What it does not cover is medical care.
 /// <para>
@@ -29,6 +30,22 @@ public class NiceHealthTab
 
     public NiceHealthTab(ModContentPack mod)
     {
+        // The 1.7 build of the mod is compiled without the Multiplayer API: NHTSync's methods are plain
+        // setters called from the click handlers (the 1.6 build marks them [SyncMethod]). Sync them here
+        // unless the loaded build already does (it then has Broadcast* methods).
+        var nhtSync = AccessTools.TypeByName("NiceHealthTab.NHTSync");
+        if (nhtSync != null && AccessTools.DeclaredMethod(nhtSync, "BroadcastSetSelfTend") == null)
+        {
+            foreach (var name in new[] { "SetSelfTend", "SetFoodPolicy", "SetBillSuspended", "ReorderMedicalBills", "SetAutoExtract" })
+            {
+                var method = AccessTools.DeclaredMethod(nhtSync, name);
+                if (method != null)
+                    MP.RegisterSyncMethod(method);
+                else
+                    Log.Warning($"MPCompat :: Nice Health Tab - could not find NHTSync:{name}, skipping");
+            }
+        }
+
         var type = AccessTools.TypeByName("NiceHealthTab.OverviewTabWidget");
         var drawMedicineRow = AccessTools.DeclaredMethod(type, "DrawMedicineRow");
 
