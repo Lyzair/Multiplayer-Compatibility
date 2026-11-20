@@ -190,11 +190,37 @@ public class PeriodicBills
         watchedBill = null;
     }
 
+    // The mod's patch methods are static: their first parameter is only *named* __instance, and Harmony 3 binds a
+    // patch's __instance to the (null) instance of a static target - the argument has to come from __args. Neither
+    // prefix may throw: an exception here escapes into the dialog's DoWindowContents every frame.
+
     // Prefix(Bill_Production __instance, Rect baseRect, Color baseColor)
-    private static void PreBillInstance(Bill_Production __instance) => BeginWatch(__instance);
+    private static void PreBillInstance(object[] __args)
+    {
+        try
+        {
+            if (__args is { Length: > 0 } && __args[0] is Bill_Production bill)
+                BeginWatch(bill);
+        }
+        catch (System.Exception e)
+        {
+            Log.ErrorOnce($"MPCompat :: Periodic Bills - bill watch failed: {e}", 0x50424901);
+        }
+    }
 
     // Postfix(Dialog_BillConfig __instance, Rect inRect)
-    private static void PreDialog(Dialog_BillConfig __instance) => BeginWatch(dialogBillField(__instance));
+    private static void PreDialog(object[] __args)
+    {
+        try
+        {
+            if (__args is { Length: > 0 } && __args[0] is Dialog_BillConfig dialog)
+                BeginWatch(dialogBillField(dialog));
+        }
+        catch (System.Exception e)
+        {
+            Log.ErrorOnce($"MPCompat :: Periodic Bills - bill dialog watch failed: {e}", 0x50424902);
+        }
+    }
 
     // PlusPrefix(object[] __args) / MinusPrefix(object[] __args) - the mod takes Nice Bill Tab's
     // button arguments boxed because it does not know that mod's signature either, and finds the
