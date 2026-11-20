@@ -62,6 +62,65 @@ namespace Multiplayer.Compat
 
             PatchAddFactionsWindow();
             PatchQuestRetrySafeguard();
+            PatchMapBeingGeneratedReaders();
+        }
+
+        // Map Preview (m00nl1ght.MapPreview) sets the static MapGenerator.mapBeingGenerated to its preview map for
+        // the whole of a preview, on its own thread, on the previewing peer only. World Tech Level's building-material
+        // filters (Patch_BaseGenUtility, Patch_GenStuff, Patch_Sketch) take their replacement path whenever it is set -
+        // not only inside a real map generation. Vanilla reaches them from the simulation too:
+        // ThingSetMaker_RandomGeneralGoods calls BaseGenUtility.RandomCheapWallStuff(techLevel) for trader stock and
+        // quest rewards, so goods generated in a tick on the peer that has a preview rendering (world map open, a tile
+        // selected) draw other stuff and other Rand values than on the other peers - desync. Same wait as the vanilla
+        // readers in MapPreview.cs: on the main thread, let a running preview finish first.
+        private static Func<bool> isGeneratingPreview;
+        private static Func<bool> isGeneratingOnCurrentThread;
+        private static Func<object> previewGeneratorInstance;
+        private static MethodInfo waitUntilIdle;
+
+        private static void PatchMapBeingGeneratedReaders()
+        {
+            var generating = AccessTools.PropertyGetter("MapPreview.MapPreviewAPI:IsGeneratingPreview");
+            var onThread = AccessTools.PropertyGetter("MapPreview.MapPreviewGenerator:IsGeneratingOnCurrentThread");
+            var instance = AccessTools.PropertyGetter("MapPreview.MapPreviewGenerator:Instance");
+            var wait = AccessTools.Method("MapPreview.MapPreviewGenerator:WaitUntilIdle", [typeof(int)]);
+            if (generating == null)
+                return; // Map Preview is not loaded
+            if (onThread == null || instance == null || wait == null)
+            {
+                Log.Warning("MPCompat :: WorldTechLevel - could not find Map Preview's generator state, goods generated while a map preview renders can desync");
+                return;
+            }
+
+            isGeneratingPreview = AccessTools.MethodDelegate<Func<bool>>(generating);
+            isGeneratingOnCurrentThread = AccessTools.MethodDelegate<Func<bool>>(onThread);
+            previewGeneratorInstance = AccessTools.MethodDelegate<Func<object>>(instance);
+            waitUntilIdle = wait;
+
+            var prefix = new HarmonyMethod(typeof(WorldTechLevel), nameof(WaitForPreview)) { priority = Priority.First };
+            var targets = new List<MethodBase>();
+
+            foreach (var name in new[] { "RandomCheapWallStuff", "CheapStuffFor", "RandomBasicFloorDef", "TryRandomInexpensiveFloor" })
+                targets.AddRange(AccessTools.GetDeclaredMethods(typeof(RimWorld.BaseGen.BaseGenUtility)).Where(m => m.Name == name));
+            targets.AddRange(AccessTools.GetDeclaredMethods(typeof(GenStuff)).Where(m => m.Name == nameof(GenStuff.RandomStuffInexpensiveFor)));
+            targets.AddRange(AccessTools.GetDeclaredMethods(typeof(RimWorld.Sketch)).Where(m => m.Name == "AddTerrain"));
+
+            if (targets.Count < 5)
+                Log.Warning($"MPCompat :: WorldTechLevel - found only {targets.Count} of the vanilla methods World Tech Level reads mapBeingGenerated in; goods generated while a map preview renders can desync");
+
+            foreach (var target in targets)
+                MpCompat.harmony.Patch(target, prefix: prefix);
+        }
+
+        private static void WaitForPreview()
+        {
+            if (!MP.IsInMultiplayer || !isGeneratingPreview() || isGeneratingOnCurrentThread()) return;
+
+            var generator = previewGeneratorInstance();
+            if (generator == null) return;
+
+            if (!(bool)waitUntilIdle.Invoke(generator, [60]))
+                Log.Error("MPCompat :: WorldTechLevel - a map preview did not finish within 60 s; this peer reads its map seed and may desync");
         }
 
         // QuestRetrySafeguard (mod 1.2.0): QuestManager.Add's tech-level filter lets a blocked quest through once the
