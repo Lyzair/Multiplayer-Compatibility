@@ -21,6 +21,9 @@ public class EverybodyGetsOne
     private static Type worldCompType;
     private static AccessTools.FieldRef<object, IDictionary> billPersonCountersField;
     private static FastInvokeHandler makePersonCounterMethod;
+    private static Type querySearchType;
+    private static AccessTools.FieldRef<object, bool> querySearchChangedSinceRemakeField;
+    private static FastInvokeHandler setSearchMapMethod;
     private static FastInvokeHandler setPersonCounterMethod;
     private static Type personCounterEditorType;
     private static AccessTools.FieldRef<object> clipboardField;
@@ -39,6 +42,9 @@ public class EverybodyGetsOne
     // Person counters open in an editor in MP: the working copy -> the bill it belongs to.
     private static readonly ConditionalWeakTable<object, Bill_Production> editedCounters = new();
 
+    // Stored person counter -> the interface's own copy of it (see PreGetPersonCounter).
+    private static readonly ConditionalWeakTable<object, object> interfaceCounters = new();
+
     public EverybodyGetsOne(ModContentPack mod)
     {
         var type = AccessTools.TypeByName("Everybody_Gets_One.PersonCountWorldComp");
@@ -56,15 +62,40 @@ public class EverybodyGetsOne
         billPersonCountersField = AccessTools.FieldRefAccess<IDictionary>(type, "billPersonCounters");
         makePersonCounterMethod = MethodInvoker.GetHandler(makePersonCounter);
 
+        InitCounterEditing(type, openPersonCounter);
+
         // GetPersonCounter creates and stores a bill's person counter on first request. It is
         // reached from bill labels and dialogs as well as from Bill_Production.ShouldDoNow, so
         // drawing a bill on one client wrote a new counter into saved world state on that client
         // only. From the interface, hand out an unstored counter instead; simulation creates the
         // stored one on every client at the same point.
+        // A stored counter is not handed to the interface either: CountFor and CountProducts call
+        // QuerySearch.RemakeList, which caches its result per TicksGame (lastRemakeTick). The bill
+        // tab and config dialog run at the world clock, which under async time can be ahead of
+        // the bill's map clock; a label drawn on one peer then filled the cache with that frame's
+        // result, and ShouldDoNow on that peer's map tick skipped its own search and read it
+        // (another peer, without the tab open, searched in the tick). The interface gets its own
+        // copy of the stored counter instead, so simulation always reads a result it made itself.
+        // In simulation, a "current map" counter (saved before MP-Compat converted those on edit,
+        // or from a single-player game) searched Find.CurrentMap, each player's own view; it is
+        // pointed at the bill's map, as MapsFor does on edit.
+        querySearchType = AccessTools.TypeByName("TD_Find_Lib.QuerySearch");
+        var setSearchMap = querySearchType == null ? null : AccessTools.DeclaredMethod(querySearchType, "SetSearchMap", [typeof(Map), typeof(bool)]);
+        if (cloneForUseMethod == null || setSearchMap == null || AccessTools.DeclaredField(querySearchType, "changedSinceRemake") == null)
+        {
+            // Without the TD Find Lib members, keep the unstored-counter half only.
+            Log.Error("MPCompat :: Everybody Gets One - could not find TD Find Lib QuerySearch members, person counter labels can steer production on the peer showing them");
+        }
+        else
+        {
+            setSearchMapMethod = MethodInvoker.GetHandler(setSearchMap);
+            querySearchChangedSinceRemakeField = AccessTools.FieldRefAccess<bool>(querySearchType, "changedSinceRemake");
+            MpCompat.harmony.Patch(getPersonCounter,
+                postfix: new HarmonyMethod(typeof(EverybodyGetsOne), nameof(PostGetPersonCounter)));
+        }
+
         MpCompat.harmony.Patch(getPersonCounter,
             prefix: new HarmonyMethod(typeof(EverybodyGetsOne), nameof(PreGetPersonCounter)));
-
-        InitCounterEditing(type, openPersonCounter);
     }
 
     private static void InitCounterEditing(Type worldCompType, MethodInfo openPersonCounter)
@@ -143,11 +174,47 @@ public class EverybodyGetsOne
         if (!MP.IsInMultiplayer || !MP.InInterface || bill == null)
             return true;
 
-        if (billPersonCountersField(__instance).Contains(bill))
+        var stored = billPersonCountersField(__instance)[bill];
+        if (stored == null)
+        {
+            __result = makePersonCounterMethod(__instance, bill);
+            return false;
+        }
+
+        if (setSearchMapMethod == null)
             return true;
 
-        __result = makePersonCounterMethod(__instance, bill);
+        __result = InterfaceCounterFor(bill, stored);
         return false;
+    }
+
+    // The interface's copy of a stored counter, remade when a searched map is gone (the stored
+    // counter dropped it in simulation, BillOrphaner/OrphanBills). Replacing the stored counter
+    // (SetPersonCounter after an edit) gives it a new copy, as the key changes.
+    private static object InterfaceCounterFor(Bill_Production bill, object stored)
+    {
+        if (interfaceCounters.TryGetValue(stored, out var copy))
+        {
+            var maps = searchParametersMapsField(querySearchParametersField(copy));
+            if (maps.All(m => m != null && Find.Maps.Contains(m)))
+                return copy;
+            interfaceCounters.Remove(stored);
+        }
+
+        copy = cloneForUseMethod(stored, MapsFor(bill, stored), null);
+        interfaceCounters.Add(stored, copy);
+        return copy;
+    }
+
+    private static void PostGetPersonCounter(Bill_Production bill, object __result)
+    {
+        if (!MP.IsInMultiplayer || MP.InInterface || __result == null || bill?.Map == null)
+            return;
+        if (Convert.ToInt32(searchParametersMapTypeField.GetValue(querySearchParametersField(__result))) != 0) // SearchMapType.CurMap
+            return;
+
+        setSearchMapMethod(__result, bill.Map, false);
+        querySearchChangedSinceRemakeField(__result) = true;
     }
 
     private static bool PreOpenPersonCounter(object __instance, Bill_Production bill)
