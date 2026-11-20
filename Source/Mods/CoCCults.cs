@@ -87,6 +87,16 @@ namespace Multiplayer.Compat
     // Root cause 10: Dialog_RenameCult.OnRenamed writes Cult.name directly on the clicking peer; it now goes
     // through SyncedNameCult. Cult gets a sync worker (index in WorldComponent_GlobalCultTracker.worldCults), so
     // Multiplayer's IRenameable loop also syncs Cult.RenamableLabel.
+    //
+    // Root cause 11 (realfix 2026-11-20): "Trade sanity for madness" - CultsFloatMenuPatch adds the option through
+    // JecsTools' FloatMenuMakerMap.GetOptions postfix when a pawn with sanity loss right-clicks itself. Its action (local
+    // function `action` in GetFloatMenus' madnessFunc, closure field `pawn`) undrafts the pawn, clears its mind, starts a
+    // random mental state (Rand) and removes the sanity loss hediff - on the clicking peer only. Synced as a delegate.
+    //
+    // Root cause 12 (realfix 2026-11-20): Building_WombBetweenWorlds.GetInspectString -> CanSpawnPawns ->
+    // SpawnedPawnsPoints prunes unspawned pawns from the saved spawnedPawns list on the peer whose inspect pane shows the
+    // womb; PreventPlayerSellingThingsNearby reads the unpruned list (a dead dark young counts as "not downed") until the
+    // next TickRare prune. In the MP interface the prune is skipped; TickRare prunes on every peer.
     [MpCompatFor("zal.cocc")]
     public class CoCCults
     {
@@ -132,7 +142,40 @@ namespace Multiplayer.Compat
             InitNameCult();
             InitAltarConfig();
             InitInvestigate();
+            InitMadnessTrade();
+            InitWombPrune();
         }
+
+        #region Madness trade, womb prune
+
+        private static void InitMadnessTrade()
+        {
+            var type = AccessTools.TypeByName("CultOfCthulhu.CultsFloatMenuPatch");
+            if (type == null)
+            {
+                Log.Warning("MPCompat :: CoCCults - could not find CultOfCthulhu.CultsFloatMenuPatch, trading sanity for madness will not be synced");
+                return;
+            }
+
+            var action = MpMethodUtil.GetLocalFunc(type, "GetFloatMenus", localFunc: "action");
+            MP.RegisterSyncDelegate(type, action.DeclaringType!.Name, action.Name, new[] { "pawn" });
+        }
+
+        private static void InitWombPrune()
+        {
+            var method = AccessTools.DeclaredMethod("CultOfCthulhu.Building_WombBetweenWorlds:FilterOutUnspawnedPawns");
+            if (method == null)
+            {
+                Log.Warning("MPCompat :: CoCCults - could not find Building_WombBetweenWorlds.FilterOutUnspawnedPawns");
+                return;
+            }
+
+            MpCompat.harmony.Patch(method, prefix: new HarmonyMethod(typeof(CoCCults), nameof(PreFilterOutUnspawnedPawns)));
+        }
+
+        private static bool PreFilterOutUnspawnedPawns() => !MP.IsInMultiplayer || !MP.InInterface;
+
+        #endregion
 
         #region Sync workers
 
