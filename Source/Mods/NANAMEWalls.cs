@@ -33,6 +33,16 @@ namespace Multiplayer.Compat
             // Register the conversion method as synced. MP auto-handles the Thing argument
             // serialization since Thing is a known syncable type (it has an Id and Scribe support).
             MP.RegisterSyncMethod(convertMethod);
+
+            // CompNanameWall's "force dent roofed" gizmo flips the saved dentRoofed flag on the clicking peer only;
+            // the wall mesh (Graphic_LinkedDiagonal) reads it, so the other peers kept drawing the old wall shape
+            // and saved the old value (sync-lint ISSUES #523). Lambda 1 is the toggleAction (0 = isActive; 2 = god-mode
+            // settings dialog and 4 = mesh refresh stay local).
+            var compType = AccessTools.TypeByName("NanameWalls.CompNanameWall");
+            if (compType == null)
+                Log.Warning("MPCompat :: NANAMEWalls - could not find CompNanameWall, force-dent toggle not synced");
+            else
+                MpCompat.RegisterLambdaMethod(compType, "CompGetGizmosExtra", 1);
         }
     }
 }
