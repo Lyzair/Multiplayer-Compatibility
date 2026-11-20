@@ -33,6 +33,14 @@ public class NiceInventoryTab
         // "dropping food causes a desync".
         TrySyncMethod("NiceInventoryTab.CommandUtility:CommandDrop");
 
+        // CommandRemoveToInventory / CommandWearFromInventory call pawn.jobs.StopAll(...) straight from the
+        // click, before the synced TryTakeOrderedJob. StopAll is not a sync command, so the clicking client
+        // ends the pawn's current job a tick (or more) before the order reaches the others and the pawn
+        // then picks a new job through the think tree on that peer only. Syncing the whole command runs
+        // StopAll, the nested wear-together removals and the job order on every peer in the same tick.
+        TrySyncMethod("NiceInventoryTab.CommandUtility:CommandRemoveToInventory");
+        TrySyncMethod("NiceInventoryTab.CommandUtility:CommandWearFromInventory");
+
         // Both swap a weapon between equipment and the inventory container with no job at all -
         // pawn.equipment.AddEquipment/TryTransferEquipmentToContainer called straight from the
         // sidearm float menu.
