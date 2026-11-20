@@ -178,7 +178,7 @@ namespace Multiplayer.Compat
         // which adds the component to the map when it is missing. The architect menu runs the place workers on the
         // hovered map every frame, so on a normal colony map (the stabilizer is only placeable in a dimension, the
         // next place worker rejects it) the placing peer alone appended an empty personal dimension component to
-        // map.components (sync-lint ui-state, ISSUES #496). In the interface a map without the component is left to
+        // map.components (sync-lint ui-state). In the interface a map without the component is left to
         // PlaceWorker_OnlyInDimension.
         private static System.Type personalDimensionType;
 
