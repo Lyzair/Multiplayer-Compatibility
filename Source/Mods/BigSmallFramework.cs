@@ -371,6 +371,8 @@ namespace Multiplayer.Compat
         {
             var harmony = MpCompat.harmony;
 
+            PatchPiloted(harmony);
+
             var healthScalePostfix = AccessTools.DeclaredMethod("BigAndSmall.Pawn_HealthScale:Postfix");
             if (healthScalePostfix == null)
                 Log.Warning("MPCompat :: BigSmallFramework - could not find Pawn_HealthScale.Postfix, injury rescaling stays on the first reading peer");
@@ -400,6 +402,65 @@ namespace Multiplayer.Compat
                 pawnCachesProperty = null;
                 Log.Warning("MPCompat :: BigSmallFramework - could not find BSCache.overridenBodyDef/bodyGraphicPath or HumanoidPawnScaler.Cache, body type overrides are not re-applied in simulation");
             }
+        }
+
+        // Piloted hediff (pilotable genes: BS_Piloted, BS_PilotAssisted, BS_PilotRequired, ...) keeps a static
+        // forcePilotableUpdate flag: Piloted.Tick runs its 550-tick body (the pilot's food drain, severity, auto
+        // eject) every tick while it is set, and the Hediff.CapMods postfix both clears it and caches the capacity
+        // modifiers for 550 ticks. Two peers disagreed on it:
+        // - the postfix runs from interface reads too (capacity explanations in alerts, health tab, tooltips), so
+        //   whichever peer read first cleared the flag before its next Tick (one peer drains food for the extra
+        //   ticks, the other does not) and refreshed cachedCapMods on a 550-tick boundary the other peer's
+        //   simulation never read;
+        // - Piloted.ExposeData sets the flag on every call, saving included, and a host-only autosave or manual
+        //   save is not followed by a reload on the other peers.
+        // Outside the simulation the postfix now only hands out the cached modifiers (no flag, no cache write), and
+        // saving restores the flag it found.
+        private static FieldInfo pilotedForceUpdateField;
+        private static FieldInfo pilotedCachedCapModsField;
+
+        private static void PatchPiloted(Harmony harmony)
+        {
+            var pilotedType = AccessTools.TypeByName("BigAndSmall.Piloted");
+            var capMods = pilotedType == null ? null : AccessTools.DeclaredMethod(pilotedType, "CapMods_Postfix");
+            var exposeData = pilotedType == null ? null : AccessTools.DeclaredMethod(pilotedType, "ExposeData");
+            pilotedForceUpdateField = pilotedType == null ? null : AccessTools.DeclaredField(pilotedType, "forcePilotableUpdate");
+            pilotedCachedCapModsField = pilotedType == null ? null : AccessTools.DeclaredField(pilotedType, "cachedCapMods");
+            if (capMods == null || exposeData == null || pilotedForceUpdateField == null || pilotedCachedCapModsField == null)
+            {
+                Log.Warning("MPCompat :: BigSmallFramework - could not find Piloted.CapMods_Postfix/ExposeData/forcePilotableUpdate/cachedCapMods, interface reads and saves still change the pilot update flag on one peer");
+                return;
+            }
+
+            harmony.Patch(capMods, prefix: new HarmonyMethod(typeof(BigSmallFramework), nameof(PreCapModsPostfix)));
+            harmony.Patch(exposeData,
+                prefix: new HarmonyMethod(typeof(BigSmallFramework), nameof(PreExposePiloted)),
+                postfix: new HarmonyMethod(typeof(BigSmallFramework), nameof(PostExposePiloted)));
+        }
+
+        private static bool PreCapModsPostfix(Hediff __instance, ref List<PawnCapacityModifier> __result)
+        {
+            if (!MP.IsInMultiplayer || InSimulation())
+                return true;
+
+            if (pilotedCachedCapModsField.GetValue(__instance) is List<PawnCapacityModifier> { Count: > 0 } cached)
+                __result = cached;
+
+            return false;
+        }
+
+        // state: -1 = not saving (leave the flag alone), 0/1 = the flag to put back after the save
+        private static void PreExposePiloted(out int __state)
+        {
+            __state = Scribe.mode == LoadSaveMode.Saving && MP.IsInMultiplayer
+                ? ((bool)pilotedForceUpdateField.GetValue(null) ? 1 : 0)
+                : -1;
+        }
+
+        private static void PostExposePiloted(int __state)
+        {
+            if (__state >= 0)
+                pilotedForceUpdateField.SetValue(null, __state == 1);
         }
 
         private static IEnumerable<CodeInstruction> ReplaceInjuriesRescaled(IEnumerable<CodeInstruction> instr, MethodBase baseMethod)
