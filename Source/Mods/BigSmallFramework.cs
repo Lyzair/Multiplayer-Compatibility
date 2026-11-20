@@ -102,6 +102,26 @@ namespace Multiplayer.Compat
             PatchInterfaceWrites();
             PatchEditPawnWindow();
             PatchChargerReservation();
+            PatchRedHealthTrackerButtons();
+        }
+
+        // Mod settings > Red Health: "Add trackers to valid pawns" / "Remove trackers" call
+        // HealthScheduler.AddTrackersNow/RemoveAllTrackersNow, which add or remove the HealthManager hediff on every
+        // living pawn of every map and the world. Run from the button they changed the clicking peer only (hediff ids
+        // and health state diverge; the settings file sync of Multiplayer does not cover an action button). The
+        // scheduler itself also calls AddTrackersNow from the tick, which is not in the interface and runs as is
+        //.
+        private static void PatchRedHealthTrackerButtons()
+        {
+            var type = AccessTools.TypeByName("RedHealth.HealthScheduler");
+            foreach (var name in new[] { "AddTrackersNow", "RemoveAllTrackersNow" })
+            {
+                var method = type == null ? null : AccessTools.DeclaredMethod(type, name);
+                if (method == null)
+                    Log.Warning($"MPCompat :: BigSmallFramework - could not find RedHealth.HealthScheduler.{name}, the Red Health settings button stays per peer");
+                else
+                    MP.RegisterSyncMethod(method);
+            }
         }
 
         private static void PatchCancelHediffGizmos()
