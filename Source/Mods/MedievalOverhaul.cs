@@ -42,6 +42,23 @@ public class MedievalOverhaul
     private static FieldInfo retrieveSlopMealDefField;
     private static FieldInfo retrieveSlopDispenseSizeField;
 
+    // Comp_RandomName.randomName: the lazily generated weapon name.
+    private static AccessTools.FieldRef<object, string> randomNameField;
+
+    private static void PreTransformLabel(ThingComp __instance, out bool __state)
+    {
+        __state = randomNameField(__instance).NullOrEmpty();
+        if (__state)
+            Rand.PushState(Gen.HashCombineInt(__instance.parent?.thingIDNumber ?? 0, 1834218531));
+    }
+
+    private static Exception FinalizeTransformLabel(Exception __exception, bool __state)
+    {
+        if (__state)
+            Rand.PopState();
+        return __exception;
+    }
+
     private static readonly Dictionary<Type, MethodInfo> AllowedFuelFilterGetters = new();
     private static readonly Dictionary<Type, FieldInfo> PropsFuelFilterFields = new();
 
@@ -56,9 +73,21 @@ public class MedievalOverhaul
         // calls plus GrammarResolver.Resolve (which Multiplayer seeds, but only after advancing the
         // rng by one). The generated name is then saved with the thing, so whichever client happens
         // to draw or inspect a named weapon first pulls from the shared rng at a moment the others
-        // never reach. Push/pop is enough here: the name itself is only a label, so a per-client
-        // value is cosmetic - what matters is keeping it out of the world's rng stream.
-        PatchingUtilities.PatchPushPopRand("MedievalOverhaul.Comp_RandomName:TransformLabel");
+        // never reach. The generation therefore runs on its own rng state, seeded from the thing's
+        // id: that keeps it out of the world's rng stream, and every client generates the same name
+        // no matter whether its first label request came from a tick or from its own interface
+        // (an unseeded push/pop kept the stream intact but let each client name the weapon
+        // differently, and save the different name with it).
+        var randomNameType = AccessTools.TypeByName("MedievalOverhaul.Comp_RandomName");
+        if (randomNameType == null)
+            Log.Warning("MPCompat :: Could not find type MedievalOverhaul.Comp_RandomName, skipping its name seeding");
+        else
+        {
+            randomNameField = AccessTools.FieldRefAccess<string>(randomNameType, "randomName");
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(randomNameType, "TransformLabel"),
+                prefix: new HarmonyMethod(typeof(MedievalOverhaul), nameof(PreTransformLabel)),
+                finalizer: new HarmonyMethod(typeof(MedievalOverhaul), nameof(FinalizeTransformLabel)));
+        }
 
         #endregion
 
