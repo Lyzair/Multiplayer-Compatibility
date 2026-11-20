@@ -54,6 +54,7 @@ namespace Multiplayer.Compat
                 (PatchMovingBases, "Moving bases", true),
                 (PatchPhasing, "Phasing path requests", true),
                 (PatchBuildingGizmos, "Building gizmos (lootables, studiables, dual fuel)", true),
+                (PatchAestheticScaling, "Pawn size cache (aesthetic scaling)", true),
             ];
 
             foreach (var (patchMethod, componentName, latePatch) in patches)
@@ -2488,6 +2489,101 @@ namespace Multiplayer.Compat
         {
             if (__state)
                 MP.WatchEnd();
+        }
+
+        #endregion
+
+        #region Pawn size cache
+
+        // VEF.AestheticScaling caches per-pawn size data (body size offset, food capacity and health scale
+        // multipliers) in the static PawnDataCache.Cache. Simulation reads it: Pawn.BodySize (through a prepatched
+        // field set when the entry is created), Need_Food.MaxLevel, Pawn.HealthScale. Entries are created by the
+        // first read from anywhere, and the interface reads it every frame (colonist bar food level, health tab,
+        // render-thread GetCacheUltraSpeed with canRefresh: false). That makes the cache per-peer:
+        // - an entry first created from the interface holds the state of that frame, another peer's from its first
+        //   simulation read;
+        // - a render-thread read of an uncached pawn stores a default entry in JunkCache, and every later simulation
+        //   read on that peer returns it (no size offset, no food/health multiplier) while other peers build the real
+        //   entry - until a forced refresh (genes changed, map load);
+        // - CachedPawnDataSlowUpdate refreshes one pawn per 25 ticks from a queue built from Cache.Values, so extra
+        //   interface-created entries shift every pawn's refresh tick, and a size change that has no refresh hook
+        //   (hediffs: Vanilla Exploration's colossal/microfauna conditions, which come and go every 2 days) lands at
+        //   different ticks on each peer.
+        // The size values matter only for pawns with VEF size stats (VEE_ColossalFauna/VEE_Microfauna hediffs,
+        // gnoblin Size_ExtremeDwarfism, AG_Shambler_Armoured), where they change hunger, food capacity, health scale
+        // and everything reading BodySize. In MP, an uncached pawn read from the interface or a render thread gets
+        // a throwaway value instead of a stored entry, so only simulation reads create entries.
+        private static Func<IDictionary> pawnDataCacheGetter;
+        private static FieldInfo pawnDataDefaultCacheField;
+        private static ConstructorInfo pawnDataCtor;
+        private static FastInvokeHandler pawnDataRegenerateMethod;
+        private static FieldInfo bodySizeSlotField;
+
+        private static void PatchAestheticScaling()
+        {
+            var cacheType = AccessTools.TypeByName("VEF.AestheticScaling.PawnDataCache");
+            var dataType = AccessTools.TypeByName("VEF.AestheticScaling.CachedPawnData");
+            if (cacheType == null || dataType == null)
+            {
+                Log.Error("MPCompat :: Vanilla Expanded Framework - could not find VEF.AestheticScaling.PawnDataCache/CachedPawnData");
+                return;
+            }
+
+            var cacheGetter = AccessTools.PropertyGetter(cacheType, "Cache");
+            pawnDataCacheGetter = (Func<IDictionary>)Delegate.CreateDelegate(typeof(Func<IDictionary>), cacheGetter);
+            pawnDataDefaultCacheField = AccessTools.DeclaredField(dataType, "defaultCache");
+            pawnDataCtor = AccessTools.DeclaredConstructor(dataType, [typeof(Pawn)]);
+            pawnDataRegenerateMethod = MethodInvoker.GetHandler(AccessTools.DeclaredMethod(dataType, "RegenerateCache"));
+            // Pawn.BodySize postfix keeps the last pawn's entry in a one-slot static, renewed by pawn or by a static
+            // tick counter that is not saved (differs between peers); cleared when an entry is created so the slot
+            // never holds "no entry yet" past the moment every peer creates it.
+            bodySizeSlotField = AccessTools.DeclaredField(AccessTools.TypeByName("VEF.Genes.VanillaExpandedFramework_Pawn_BodySize"), "sizeCache");
+
+            if (pawnDataDefaultCacheField == null || pawnDataCtor == null)
+            {
+                Log.Error("MPCompat :: Vanilla Expanded Framework - could not find CachedPawnData.defaultCache or its (Pawn) constructor");
+                return;
+            }
+
+            MpCompat.harmony.Patch(AccessTools.DeclaredMethod(cacheType, "GetPawnDataCache"),
+                prefix: new HarmonyMethod(typeof(VanillaExpandedFramework), nameof(PreGetPawnDataCache)),
+                postfix: new HarmonyMethod(typeof(VanillaExpandedFramework), nameof(PostGetPawnDataCache)));
+        }
+
+        // GetPawnDataCache is static: arguments by name, no __instance.
+        private static bool PreGetPawnDataCache(Pawn pawn, bool canRefresh, ref object __result, out bool __state)
+        {
+            __state = false;
+            if (!MP.IsInMultiplayer || pawn == null || (pawn.needs == null && !pawn.Dead))
+                return true;
+
+            var cache = pawnDataCacheGetter();
+            if (cache == null || cache.Contains(pawn))
+                return true;
+
+            if (!canRefresh)
+            {
+                // Render thread: no regeneration possible, original would store a default entry in JunkCache.
+                __result = pawnDataDefaultCacheField.GetValue(null);
+                return false;
+            }
+
+            if (MP.InInterface)
+            {
+                var data = pawnDataCtor.Invoke([pawn]);
+                pawnDataRegenerateMethod(data);
+                __result = data;
+                return false;
+            }
+
+            __state = true;
+            return true;
+        }
+
+        private static void PostGetPawnDataCache(Pawn pawn, bool __state)
+        {
+            if (__state && bodySizeSlotField != null && pawnDataCacheGetter()?.Contains(pawn) == true)
+                bodySizeSlotField.SetValue(null, Activator.CreateInstance(bodySizeSlotField.FieldType));
         }
 
         #endregion
