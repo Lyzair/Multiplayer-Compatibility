@@ -202,10 +202,10 @@ public class ElosthsMacromanagement
     // and dialog callbacks - filter lists, flags, thresholds, goal (resource, amount), permit - and the moral-guide GUI
     // writes its context's ideo, convertee and ideo filter. Task.Execute reads them in the tick, so the clicking peer
     // designated, hunted, converted with other settings than everyone else. All of that runs inside the UI root's OnGUI
-    // while a Macromanagement window is open: each input event snapshots the specs' scribed state (and the moral-guide
-    // contexts) before and compares after; a changed spec is restored on this peer and its new scribed state sent as one
-    // synced call that loads it into the spec on every peer (nested exposables such as the goal are loaded in place, so
-    // the open goal widgets keep editing the live goal).
+    // while a Macromanagement window is open: each OnGUI event compares the specs' scribed state (and the moral-guide
+    // contexts) against a snapshot taken once per frame; a changed spec is restored on this peer and its new scribed state
+    // sent as one synced call that loads it into the spec on every peer (nested exposables such as the goal are loaded in
+    // place, so the open goal widgets keep editing the live goal).
     private static Assembly modAssembly;
     private static Type tasksMonitorType;
     private static Type moralGuideSpecType;
@@ -217,6 +217,7 @@ public class ElosthsMacromanagement
     private static readonly List<(object spec, string xml)> snapshotSpecs = new();
     private static readonly List<(object spec, object context, Ideo ideo, Pawn convertee, bool filterMode, List<Ideo> filterList, List<Ideo> filterItems)> snapshotContexts = new();
     private static bool snapshotTaken;
+    private static int snapshotFrame = -1;
 
     private static void PatchSpecEdits(Type specType, HashSet<string> unavailableSubMods)
     {
@@ -270,16 +271,27 @@ public class ElosthsMacromanagement
         snapshotTaken = false;
         if (!ShouldSync() || Scribe.mode != LoadSaveMode.Inactive || Current.Game == null)
             return;
-        // Settings change only on input; layout, repaint and mouse-move passes are skipped to keep the open tab cheap.
-        var eventType = Event.current?.type ?? EventType.Repaint;
-        if (eventType is EventType.Layout or EventType.Repaint or EventType.MouseMove or EventType.Used or EventType.Ignore)
-            return;
+        // Every event type counts: RimBridge's synthetic clicks rewrite Event.current to MouseDown/MouseUp at the
+        // control during whichever pass reaches it (often Repaint), so filtering by the UI root's event type missed
+        // them (ISSUES #443). The snapshot is taken once per frame and reused by the frame's later events - simulation
+        // and synced commands run in Update, between frames, and every revert below restores the snapshot state.
         if (!ModWindowOpen())
+        {
+            snapshotFrame = -1;
             return;
+        }
         var manager = TaskManager;
         if (manager == null)
             return;
 
+        if (snapshotFrame == Time.frameCount)
+        {
+            snapshotTaken = true;
+            return;
+        }
+
+        snapshotSpecs.Clear();
+        snapshotContexts.Clear();
         try
         {
             foreach (var spec in AllSpecs(manager))
@@ -296,6 +308,7 @@ public class ElosthsMacromanagement
                 }
             }
 
+            snapshotFrame = Time.frameCount;
             snapshotTaken = true;
         }
         catch (Exception e)
@@ -303,6 +316,7 @@ public class ElosthsMacromanagement
             Log.ErrorOnce($"MPCompat :: Elosth's Macromanagement - could not snapshot the task settings, their edits are not synced: {e}", 0x4D41434D);
             snapshotSpecs.Clear();
             snapshotContexts.Clear();
+            snapshotFrame = -1;
         }
     }
 
@@ -315,7 +329,10 @@ public class ElosthsMacromanagement
         try
         {
             if (Scribe.mode != LoadSaveMode.Inactive)
+            {
+                snapshotFrame = -1;
                 return __exception;
+            }
 
             foreach (var (spec, xml) in snapshotSpecs)
             {
@@ -353,11 +370,7 @@ public class ElosthsMacromanagement
         catch (Exception e)
         {
             Log.ErrorOnce($"MPCompat :: Elosth's Macromanagement - could not sync a task settings edit: {e}", 0x4D41434E);
-        }
-        finally
-        {
-            snapshotSpecs.Clear();
-            snapshotContexts.Clear();
+            snapshotFrame = -1;
         }
 
         return __exception;
@@ -366,6 +379,7 @@ public class ElosthsMacromanagement
     private static void SyncedSetSpec(string specId, string xml)
         => WithSpec(specId, spec =>
         {
+            snapshotFrame = -1;
             LoadIntoExposable((IExposable)spec, xml);
             InvalidateSpecCaches(spec);
         });
@@ -373,6 +387,7 @@ public class ElosthsMacromanagement
     private static void SyncedSetMoralGuideContext(string specId, Ideo ideo, Pawn convertee, bool filterMode, List<Ideo> filterList)
         => WithSpec(specId, spec =>
         {
+            snapshotFrame = -1;
             if (moralGuideSpecType == null)
                 return;
             var context = FindContext(TaskManager, spec, null, null);
@@ -561,6 +576,7 @@ public class ElosthsMacromanagement
             return;
 
         pendingSpecIds.Remove(__0);
+        snapshotFrame = -1;
         if (SpecOf(__0) != null)
             return;
 
