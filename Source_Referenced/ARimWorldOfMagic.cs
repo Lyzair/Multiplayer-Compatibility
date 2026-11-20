@@ -167,6 +167,10 @@ public class ARimWorldOfMagic
             // golem job givers read threatTarget. Send the whole action (golem, target, picked verb).
             MP.RegisterSyncDelegateLambda(typeof(TM_GolemUtility), nameof(TM_GolemUtility.GetGolemMeleeAttackAction), 0);
             MP.RegisterSyncDelegateLambda(typeof(TM_GolemUtility), nameof(TM_GolemUtility.GetGolemRangedAttackAction), 0);
+            // Force-attack gizmo of a golem verb: the override starts the job (synced through TryTakeOrderedJob) but
+            // sets CompGolem.threatTarget (melee) on the clicking peer only, and Multiplayer syncs only the game's own
+            // OrderForceTarget implementations.
+            MP.RegisterSyncMethod(typeof(Verb_GolemShoot), nameof(Verb_GolemShoot.OrderForceTarget));
 
             // Golem Pawn table
             MP.RegisterSyncMethod(typeof(PawnColumnWorker_GolemActive), nameof(PawnColumnWorker_GolemActive.SetValue))
@@ -188,6 +192,8 @@ public class ARimWorldOfMagic
         MpCompatPatchLoader.LoadPatch<ARimWorldOfMagic>();
         PatchSaveGameToFile();
         PatchRestrictionCache();
+        PatchTechnoBitOrigin();
+        PatchIncitePassionSelection();
 
         #region RNG
 
@@ -325,6 +331,137 @@ public class ARimWorldOfMagic
         }
 
         return __exception;
+    }
+
+    #endregion
+
+    #region Interface and selection gates
+
+    // Elemental shot (Technomancer): RWoM prefixes Verb_LaunchProjectile.Projectile and, while the pawn is bursting,
+    // draws Rand, spends mana, adds magic XP and rewrites the Bullet_ES_Fire def's explosionRadius. The targeter's
+    // highlight and other interface code read Projectile every frame, so the looking peer's mage lost mana and gained
+    // XP alone. In the interface the getter now returns the verb's default projectile without touching state.
+    [MpCompatPrefix(typeof(TorannMagicMod), nameof(TorannMagicMod.Get_Projectile_ES))]
+    private static bool PreProjectileElementalShot(ref bool __result)
+    {
+        if (!MP.IsInMultiplayer || !MP.InInterface)
+            return true;
+
+        __result = true;
+        return false;
+    }
+
+    // Golem upgrades hide recipes through a RecipeDef.AvailableNow postfix that looks at Find.Selector's single
+    // selected thing. Simulation reads AvailableNow too (QuestNode_GetThingPlayerCanProduce, e.g. a quest or
+    // Sightstealer incident test run), so the answer depended on what each player had selected. The gate stays for
+    // the interface (bill menu of the selected golem workstation) and is skipped in simulation.
+    [MpCompatPrefix(typeof(TorannMagicMod), nameof(TorannMagicMod.Get_GolemsRecipeAvailable))]
+    private static bool PreGolemsRecipeAvailable() => !MP.IsInMultiplayer || MP.InInterface;
+
+    // Golem ranged attacks: both job givers require TMPawnGolem.verbCommands != null, a dictionary only
+    // TMPawnGolem.GetGizmos creates (when the golem's gizmos are drawn on that peer; never saved). A golem selected on
+    // one peer shot there and stood idle / walked into melee on the other; GolemAbilitiesWindow.Close (synced) also
+    // NRE'd on verbCommands.Clear() where it was null and skipped the rest of the apply. Create it in simulation on
+    // every peer, as if the gizmos had been drawn.
+    private static void EnsureGolemVerbCommands(Pawn pawn)
+    {
+        if (MP.IsInMultiplayer && pawn is TMPawnGolem golem)
+            golem.verbCommands ??= new Dictionary<Verb, Command_VerbTarget>();
+    }
+
+    [MpCompatPrefix(typeof(JobGiver_DraftedGolemRangedAttack), "TryGiveJob")]
+    private static void PreDraftedGolemRangedAttack(Pawn pawn) => EnsureGolemVerbCommands(pawn);
+
+    [MpCompatPrefix(typeof(JobGiver_EngageThreatInRange), "TryGiveJob")]
+    private static void PreGolemEngageThreatInRange(Pawn pawn) => EnsureGolemVerbCommands(pawn);
+
+    // Techno bit: HediffComp_TechnoBit launches its laser from CompAbilityUserMagic.bitPosition, which only
+    // DrawTechnoBit (per frame, tweened draw position + Rand jitter) sets - a peer that did not draw the pawn, or drew
+    // it at another frame, launched from another point, so flight time and impact differed. Set it from the pawn's
+    // cell before each simulation tick of the hediff; drawing still overwrites it for the visuals.
+    private static void PatchTechnoBitOrigin()
+    {
+        var method = AccessTools.DeclaredMethod(AccessTools.TypeByName("TorannMagic.HediffComp_TechnoBit"), "CompPostTick");
+        if (method == null)
+        {
+            Log.Warning("MPCompat :: RWoM - could not find HediffComp_TechnoBit.CompPostTick, techno bit lasers launch from the drawn position");
+            return;
+        }
+
+        MpCompat.harmony.Patch(method, prefix: new HarmonyMethod(typeof(ARimWorldOfMagic), nameof(PreTechnoBitTick)));
+    }
+
+    private static void PreTechnoBitTick(HediffComp __instance)
+    {
+        if (!MP.IsInMultiplayer)
+            return;
+
+        var pawn = __instance.Pawn;
+        if (pawn is not { Spawned: true })
+            return;
+
+        var comp = pawn.GetCompAbilityUserMagic();
+        if (comp == null)
+            return;
+
+        var pos = pawn.TrueCenter();
+        pos.x -= .5f;
+        pos.z += .45f;
+        pos.y = AltitudeLayer.MoteOverhead.AltitudeFor();
+        comp.bitPosition = pos;
+    }
+
+    // Incite Passion: right-clicking the ability's gizmo opens a menu of the caster's passions; the option wrote
+    // CompAbilityUserMagic.incitePassionSkill on the clicking peer only, and Verb_IncitePassion reads it in
+    // simulation to pick the passion to transfer. The pick is sent as a synced call; the message stays local.
+    private static AccessTools.FieldRef<object, SkillRecord> incitePassionRecordField;
+    private static AccessTools.FieldRef<object, object> incitePassionLocalsField;
+    private static AccessTools.FieldRef<object, CompAbilityUserMagic> incitePassionCompField;
+
+    private static void PatchIncitePassionSelection()
+    {
+        var target = AccessTools.DeclaredField(typeof(CompAbilityUserMagic), nameof(CompAbilityUserMagic.incitePassionSkill));
+        // Found by the field it writes, not by ordinal (ordinals differ between optimized and unoptimized builds).
+        var lambda = typeof(TM_Action).GetNestedTypes(AccessTools.all)
+            .SelectMany(t => t.GetDeclaredMethods())
+            .Where(m => m.Name.StartsWith($"<{nameof(TM_Action.DrawAutoCastForGizmo)}>b__"))
+            .SingleOrDefault(m => PatchProcessor.ReadMethodBody(m).Any(x => x.Key == OpCodes.Stfld && Equals(x.Value, target)));
+        var closure = lambda?.DeclaringType;
+        var localsField = closure?.GetFields(AccessTools.all).FirstOrDefault(f => f.Name.StartsWith("CS$<>8__locals"));
+        if (lambda == null || localsField == null || AccessTools.DeclaredField(closure, "sr") == null ||
+            AccessTools.DeclaredField(localsField.FieldType, "comp") == null)
+        {
+            Log.Warning("MPCompat :: RWoM - could not find the Incite Passion skill selection lambda, the selection is not synced");
+            return;
+        }
+
+        incitePassionRecordField = AccessTools.FieldRefAccess<SkillRecord>(closure, "sr");
+        incitePassionLocalsField = AccessTools.FieldRefAccess<object>(closure, localsField.Name);
+        incitePassionCompField = AccessTools.FieldRefAccess<CompAbilityUserMagic>(localsField.FieldType, "comp");
+        MpCompat.harmony.Patch(lambda, prefix: new HarmonyMethod(typeof(ARimWorldOfMagic), nameof(PreSelectIncitePassion)));
+    }
+
+    private static bool PreSelectIncitePassion(object __instance)
+    {
+        if (!MP.IsInMultiplayer || !MP.InInterface)
+            return true;
+
+        var record = incitePassionRecordField(__instance);
+        var comp = incitePassionCompField(incitePassionLocalsField(__instance));
+        if (record?.def == null || comp == null)
+            return false;
+
+        SyncedSetIncitePassionSkill(comp, record.def);
+        Messages.Message("TM_IncitePassionSelection".Translate(record.def.label), MessageTypeDefOf.NeutralEvent);
+        return false;
+    }
+
+    [MpCompatSyncMethod(cancelIfAnyArgNull = true)]
+    private static void SyncedSetIncitePassionSkill(CompAbilityUserMagic comp, SkillDef skill)
+    {
+        var record = comp.Pawn?.skills?.GetSkill(skill);
+        if (record != null)
+            comp.incitePassionSkill = record;
     }
 
     #endregion
@@ -1335,8 +1472,14 @@ public class ARimWorldOfMagic
     private static bool PreCloseDialog(GolemAbilitiesWindow __instance, bool doCloseSound)
     {
         // If not in MP or not in interface (can't sync, would end up in endless loop)
-        if (!MP.IsInMultiplayer || !MP.InInterface)
+        if (!MP.IsInMultiplayer)
             return true;
+        if (!MP.InInterface)
+        {
+            // Close clears verbCommands, null on a peer that never drew the golem's gizmos.
+            EnsureGolemVerbCommands(__instance.cg?.PawnGolem);
+            return true;
+        }
 
         // Close the dialog manually, since we canceled the close method.
         Find.WindowStack.TryRemove(__instance, doCloseSound);
