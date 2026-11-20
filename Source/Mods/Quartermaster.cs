@@ -16,6 +16,11 @@ namespace Multiplayer.Compat;
 /// clicking peer and every peer got an unnamed policy with the default filter. In MP the call returns a scratch
 /// policy for the method to fill, and once it returns one synced call creates the policy with that label and the
 /// allowed apparel on every peer.
+/// Every setting the mod saves is the player's own view state - window rect and lock, score bands, item and
+/// material exclusions, enforced items, material picks, buff presets. Only the tab's recommendations read them;
+/// what reaches the game (Create policy, Craft's BillStack.AddBill) carries its result as synced arguments. The
+/// tab rewrites the settings file on close and on every pick, so a client that used it failed the join's config
+/// comparison against the host. The mod is added to Multiplayer's ignored-config list instead.
 /// </remarks>
 /// <see href="https://steamcommunity.com/sharedfiles/filedetails/?id=3737474260"/>
 [MpCompatFor("slim.quartermaster")]
@@ -25,6 +30,8 @@ public class Quartermaster
 
     public Quartermaster(ModContentPack mod)
     {
+        IgnoreSettingsFile(mod.PackageIdPlayerFacing);
+
         var method = AccessTools.DeclaredMethod("Quartermaster.MainTabWindow_BestArmor:CreateApparelPolicyFromSet");
         if (method == null)
         {
@@ -37,6 +44,21 @@ public class Quartermaster
             prefix: new HarmonyMethod(typeof(Quartermaster), nameof(PreCreatePolicy)),
             transpiler: new HarmonyMethod(typeof(Quartermaster), nameof(ReplaceMakeNewOutfit)),
             finalizer: new HarmonyMethod(typeof(Quartermaster), nameof(SendCreatedPolicy)));
+    }
+
+    private static void IgnoreSettingsFile(string packageId)
+    {
+        var field = AccessTools.Field("Multiplayer.Client.Util.SyncConfigs:ignoredConfigsModIds")
+                    ?? AccessTools.Field("Multiplayer.Client.JoinData:ignoredConfigsModIds");
+        if (field?.GetValue(null) is not string[] ignored)
+        {
+            Log.Warning("MPCompat :: Quartermaster - could not find Multiplayer's ignoredConfigsModIds, its per-player settings count as a config mismatch on join");
+            return;
+        }
+
+        var id = packageId.ToLowerInvariant();
+        if (!ignored.Contains(id))
+            field.SetValue(null, ignored.Append(id).ToArray());
     }
 
     private static void PreCreatePolicy() => pendingPolicy = null;
