@@ -6,6 +6,7 @@ using HarmonyLib;
 using Multiplayer.API;
 using RimWorld;
 using RimWorld.Planet;
+using UnityEngine;
 using Verse;
 using Verse.Sound;
 
@@ -42,6 +43,7 @@ namespace Multiplayer.Compat
 
             LongEventHandler.ExecuteWhenFinished(PatchMaynardCostFactor);
             LongEventHandler.ExecuteWhenFinished(LatePatchBarter);
+            LongEventHandler.ExecuteWhenFinished(PatchHeraldry);
         }
 
         #region Maynard research cost factor
@@ -241,6 +243,107 @@ namespace Multiplayer.Compat
             Find.WindowStack.TryRemove(dialogBarterType);
         }
 
+        #endregion
+
+        #region Heraldry dialog (ui-audit q8)
+        // Dialog_Heraldic styles a thing/pawn/faction by writing VEF tagged colour/text entries
+        // (TaggedItemHelper.Set*/Remove*Tag -> TaggedPropManagerBase.taggedItems, scribed game-component state)
+        // straight from the window, so only the clicking peer got the new heraldry. While that dialog is drawing,
+        // the four tag writers are redirected to one synced call; every peer (the clicker included) then runs the
+        // original writer and re-dirties the graphics.
+        private static bool inHeraldryDialog;
+        private static MethodInfo[] tagWriters; // 0 SetColorTag, 1 SetStringTag, 2 RemoveColorTag, 3 RemoveStringTag
+        private static MethodInfo refreshAllGraphics;
+
+        private static void PatchHeraldry()
+        {
+            var dialog = AccessTools.TypeByName("VFEMedieval.Dialog_Heraldic");
+            var helper = AccessTools.TypeByName("VEF.Graphics.TaggedItemHelper");
+            refreshAllGraphics = AccessTools.DeclaredMethod(dialog, "RefreshAllGraphics");
+            var draw = AccessTools.DeclaredMethod(dialog, "DoWindowContents");
+            if (dialog == null || helper == null || draw == null || refreshAllGraphics == null)
+            {
+                Log.Warning("MPCompat :: VanillaFactionsMedieval2 - could not find Dialog_Heraldic / TaggedItemHelper, heraldry edits stay unsynced");
+                return;
+            }
+
+            tagWriters = new[] { "SetColorTag", "SetStringTag", "RemoveColorTag", "RemoveStringTag" }
+                .Select(n => AccessTools.DeclaredMethod(helper, n)).ToArray();
+            if (tagWriters.Any(m => m == null))
+            {
+                Log.Warning("MPCompat :: VanillaFactionsMedieval2 - could not find a TaggedItemHelper tag writer, heraldry edits stay unsynced");
+                return;
+            }
+
+            MpCompat.harmony.Patch(draw,
+                prefix: new HarmonyMethod(typeof(VanillaFactionsMedieval2), nameof(PreHeraldryDraw)),
+                finalizer: new HarmonyMethod(typeof(VanillaFactionsMedieval2), nameof(PostHeraldryDraw)));
+            for (var i = 0; i < tagWriters.Length; i++)
+            {
+                MpCompat.harmony.Patch(tagWriters[i],
+                    prefix: new HarmonyMethod(typeof(VanillaFactionsMedieval2), nameof(PreTagWriter)) { priority = HarmonyLib.Priority.First });
+            }
+            MP.RegisterSyncMethod(typeof(VanillaFactionsMedieval2), nameof(SyncedTagWrite));
+        }
+
+        private static void PreHeraldryDraw() => inHeraldryDialog = true;
+        private static void PostHeraldryDraw() => inHeraldryDialog = false;
+
+        private static bool PreTagWriter(MethodBase __originalMethod, ILoadReferenceable obj, string tag, object[] __args)
+        {
+            if (!MP.IsInMultiplayer || MP.IsExecutingSyncCommand || !inHeraldryDialog)
+                return true;
+
+            var op = Array.IndexOf(tagWriters, (MethodInfo)__originalMethod);
+            if (op < 0)
+                return true;
+
+            string payload;
+            switch (op)
+            {
+                case 0:
+                    var c = (Color)__args[2];
+                    payload = string.Join("\t", tag, c.r.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+                        c.g.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+                        c.b.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+                        c.a.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+                    break;
+                case 1:
+                    payload = tag + "\t" + (string)__args[2];
+                    break;
+                default:
+                    payload = tag;
+                    break;
+            }
+
+            switch (obj)
+            {
+                case Thing thing: SyncedTagWrite(thing, null, null, op, payload); return false;
+                case Faction faction: SyncedTagWrite(null, faction, null, op, payload); return false;
+                case Ideo ideo: SyncedTagWrite(null, null, ideo, op, payload); return false;
+                default: return true;
+            }
+        }
+
+        private static void SyncedTagWrite(Thing thing, Faction faction, Ideo ideo, int op, string payload)
+        {
+            ILoadReferenceable obj = (ILoadReferenceable)thing ?? (ILoadReferenceable)faction ?? ideo;
+            if (obj == null || op < 0 || op >= tagWriters.Length)
+                return;
+
+            var parts = payload.Split('\t');
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            object[] args;
+            switch (op)
+            {
+                case 0: args = new object[] { obj, parts[0], new Color(float.Parse(parts[1], inv), float.Parse(parts[2], inv), float.Parse(parts[3], inv), float.Parse(parts[4], inv)) }; break;
+                case 1: args = new object[] { obj, parts[0], parts.Length > 1 ? parts[1] : null }; break;
+                default: args = new object[] { obj, parts[0] }; break;
+            }
+
+            tagWriters[op].Invoke(null, args);
+            refreshAllGraphics.Invoke(null, null);
+        }
         #endregion
     }
 }
