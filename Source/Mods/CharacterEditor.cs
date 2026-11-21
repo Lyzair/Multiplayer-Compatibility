@@ -322,9 +322,54 @@ namespace Multiplayer.Compat
             harmony.Patch(AccessTools.DeclaredMethod(typeof(ThingOwner), "NotifyRemoved"), postfix: repair);
 
             PatchModCaches(harmony);
+            PatchCloneStaticCollections(harmony);
+
+            // Making an item colourable adds CompColorable (and a colour generator) to its ThingDef: game-wide, and the generator
+            // draws Rand for every later thing of that def - on the editing peer only. Colourability comes from the setting that
+            // applies it to all apparel at load; a def without it cannot be coloured in the editor in multiplayer.
+            foreach (var colorable in new[] { "CharacterEditor.ThingTool:AddCompColorable", "CharacterEditor.ApparelTool:MakeThingColorable" })
+            {
+                var method = AccessTools.Method(colorable);
+                if (method != null)
+                    harmony.Patch(method, prefix: new HarmonyMethod(typeof(CharacterEditor), nameof(PreMakeColorable)));
+                else
+                    Log.Warning($"MPCompat :: Character Editor: could not find {colorable}");
+            }
         }
 
         #region Mod caches keyed by pawn identity
+
+        // Vanilla Expanded Framework (and the race mods built on it) keep static Dictionary<Thing, ...> / HashSet<Pawn> collections
+        // of the pawns whose genes, hediffs or apparel change meat, blood, skill loss, movement speed on terrain... Pawn equality is
+        // def + id, so the editor copy is the real pawn in those keys: genes added to or removed from the copy registered / removed
+        // entries of the real pawn on the editing peer only. The copy leaves those collections alone (the apply replaces the
+        // real pawn's genes on every peer from the same bytes).
+        private static void PatchCloneStaticCollections(Harmony harmony)
+        {
+            try
+            {
+                var skip = new HarmonyMethod(typeof(CharacterEditor), nameof(PreSkipForClone));
+                foreach (var type in GenTypes.AllTypes.Where(t => t.Name == "StaticCollectionsClass" && t.IsAbstract && t.IsSealed))
+                {
+                    foreach (var method in AccessTools.GetDeclaredMethods(type))
+                    {
+                        if (!method.IsStatic || !method.IsPublic || !(method.Name.StartsWith("Add") || method.Name.StartsWith("Remove")))
+                            continue;
+                        var parameters = method.GetParameters();
+                        if (parameters.Length == 0 || !typeof(Thing).IsAssignableFrom(parameters[0].ParameterType))
+                            continue;
+                        harmony.Patch(method, prefix: skip);
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"MPCompat :: Character Editor: could not patch the static pawn collections of Vanilla Expanded Framework: {e}");
+            }
+        }
+
+        private static bool PreSkipForClone(object[] __args) => !(__args[0] is Pawn pawn && IsClone(pawn));
+
 
         // Big and Small's HumanoidPawnScaler.Cache (ConcurrentDictionary<Pawn, BSCache>), its scribed-entry lookup by ThingID and
         // Rimpsyche's PsycheCacheManager (by thingIDNumber) treat the editor copy and the real pawn as one pawn: the copy's lookups
@@ -515,6 +560,16 @@ namespace Multiplayer.Compat
             if (!MP.IsInMultiplayer || !MP.InInterface || w == null || !RefusedWindows.Contains(w.GetType().FullName))
                 return true;
             Message($"{w.GetType().Name} is not available in multiplayer.");
+            return false;
+        }
+
+        private static bool PreMakeColorable(ThingDef t)
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface)
+                return true;
+            if (t != null && t.HasComp(typeof(CompColorable)))
+                return true;
+            Message("this item cannot be coloured in multiplayer (enable \"allow apparel to be colorable\" in the editor settings, applied at the next load).");
             return false;
         }
 
