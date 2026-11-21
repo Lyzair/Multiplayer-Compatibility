@@ -106,6 +106,16 @@ namespace Multiplayer.Compat
         private static AccessTools.FieldRef<Bill, int> billLoadIdField;
 
         private static bool ready;
+
+        // Multiplayer.dontSync: true while Character Editor windows (and windows they open) run their GUI / key
+        // handlers, so nothing done to the editor copy goes out as a synced vanilla call (live 0.8.33: swapping the
+        // copy's apparel sent OutfitForcedHandler.SetForced with a null target, client "Thing ... is inaccessible").
+        // Only this class's own commands (BeginEdit / ApplyEdit / ReleaseOwner) and the window's Close (casket eject)
+        // are sent from there, with the flag lifted.
+        private static FieldInfo dontSyncField;
+        private static Assembly ceAssembly;
+        private static readonly HashSet<Window> suppressedWindows = new();
+        private static int suppressDepth;
         private static string lastMessage;
         private static float lastMessageTime;
 
@@ -166,6 +176,37 @@ namespace Multiplayer.Compat
                           "the editor is disabled in multiplayer.");
 
             var harmony = MpCompat.harmony;
+            dontSyncField = AccessTools.Field(AccessTools.TypeByName("Multiplayer.Client.Multiplayer"), "dontSync");
+            ceAssembly = ceditorType.Assembly;
+            if (dontSyncField == null)
+            {
+                ready = false;
+                Log.Error("MPCompat :: Character Editor: could not find Multiplayer.dontSync; the editor is disabled in multiplayer.");
+            }
+            else
+            {
+                var suppressPrefix = new HarmonyMethod(typeof(CharacterEditor), nameof(PreSuppress));
+                var suppressFinalizer = new HarmonyMethod(typeof(CharacterEditor), nameof(FinalizeSuppress));
+                harmony.Patch(AccessTools.DeclaredMethod(typeof(Window), "InnerWindowOnGUI"), prefix: suppressPrefix, finalizer: suppressFinalizer);
+                var keyMethods = new List<MethodInfo>
+                {
+                    AccessTools.DeclaredMethod(typeof(Window), nameof(Window.OnAcceptKeyPressed)),
+                    AccessTools.DeclaredMethod(typeof(Window), nameof(Window.OnCancelKeyPressed)),
+                };
+                foreach (var type in AccessTools.GetTypesFromAssembly(ceAssembly).Where(t => typeof(Window).IsAssignableFrom(t)))
+                {
+                    keyMethods.Add(AccessTools.DeclaredMethod(type, nameof(Window.OnAcceptKeyPressed)));
+                    keyMethods.Add(AccessTools.DeclaredMethod(type, nameof(Window.OnCancelKeyPressed)));
+                }
+                foreach (var method in keyMethods.Where(m => m != null && !m.IsAbstract).Distinct())
+                    harmony.Patch(method, prefix: suppressPrefix, finalizer: suppressFinalizer);
+                harmony.Patch(AccessTools.DeclaredMethod(typeof(WindowStack), nameof(WindowStack.Add)),
+                    postfix: new HarmonyMethod(typeof(CharacterEditor), nameof(PostWindowAdd)));
+                // EditorUI.Close ejects the casket (a synced call): not suppressed.
+                harmony.Patch(AccessTools.DeclaredMethod(AccessTools.Inner(ceditorType, "EditorUI"), "Close"),
+                    prefix: new HarmonyMethod(typeof(CharacterEditor), nameof(PreUnsuppress)),
+                    finalizer: new HarmonyMethod(typeof(CharacterEditor), nameof(FinalizeUnsuppress)));
+            }
             harmony.Patch(AccessTools.Method(typeof(Log), nameof(Log.Warning), new[] { typeof(string) }),
                 prefix: new HarmonyMethod(typeof(CharacterEditor), nameof(PreLogWarning)));
             editorUIType = AccessTools.Inner(ceditorType, "EditorUI");
@@ -255,6 +296,64 @@ namespace Multiplayer.Compat
             harmony.Patch(AccessTools.DeclaredMethod(typeof(ThingOwner), "NotifyAdded"), postfix: repair);
             harmony.Patch(AccessTools.DeclaredMethod(typeof(ThingOwner), "NotifyRemoved"), postfix: repair);
         }
+
+        #region Sync suppression for the editor copy
+
+        private static bool DontSync
+        {
+            get => dontSyncField != null && (bool)dontSyncField.GetValue(null);
+            set => dontSyncField?.SetValue(null, value);
+        }
+
+        private static void PreSuppress(Window __instance, out bool __state)
+        {
+            __state = false;
+            if (!MP.IsInMultiplayer || __instance == null ||
+                (__instance.GetType().Assembly != ceAssembly && !suppressedWindows.Contains(__instance)))
+                return;
+            __state = true;
+            suppressDepth++;
+            if (suppressDepth == 1)
+                DontSync = true;
+        }
+
+        private static Exception FinalizeSuppress(Exception __exception, bool __state)
+        {
+            if (__state && --suppressDepth == 0)
+                DontSync = false;
+            return __exception;
+        }
+
+        // A window opened while a Character Editor window is suppressed (float menu, color picker, info card...)
+        // acts on the copy too.
+        private static void PostWindowAdd(Window window)
+        {
+            if (suppressDepth > 0 && window != null)
+                suppressedWindows.Add(window);
+        }
+
+        private static void PreUnsuppress(out bool __state)
+        {
+            __state = DontSync;
+            DontSync = false;
+        }
+
+        private static Exception FinalizeUnsuppress(Exception __exception, bool __state)
+        {
+            DontSync = __state;
+            return __exception;
+        }
+
+        // Sends one of this class's synced calls from inside a suppressed editor window.
+        private static void Send(Action call)
+        {
+            var previous = DontSync;
+            DontSync = false;
+            try { call(); }
+            finally { DontSync = previous; }
+        }
+
+        #endregion
 
         #region Messages and refusals
 
@@ -463,7 +562,7 @@ namespace Multiplayer.Compat
             value = clone;
             __state = true;
             // Pause the pawn's map and lock the pawn for the other players while this window edits it.
-            BeginEdit(clones[clone].real.thingIDNumber, MP.PlayerName);
+            Send(() => BeginEdit(clones[clone].real.thingIDNumber, MP.PlayerName));
             return true;
         }
 
@@ -609,12 +708,12 @@ namespace Multiplayer.Compat
                     else
                         bytes = Gzip(raw);
                 }
-                ApplyEdit(state.real.thingIDNumber, bytes);
+                Send(() => ApplyEdit(state.real.thingIDNumber, bytes));
             }
             catch (Exception e)
             {
                 Log.Error($"MPCompat :: Character Editor: could not send the edit of {state.real}: {e}");
-                ApplyEdit(state.real.thingIDNumber, null);
+                Send(() => ApplyEdit(state.real.thingIDNumber, null));
             }
         }
 
@@ -724,6 +823,7 @@ namespace Multiplayer.Compat
 
         private static void PostWindowClose(Window __instance)
         {
+            suppressedWindows.Remove(__instance);
             if (editorUIType == null || __instance.GetType() != editorUIType || !MP.IsInMultiplayer || !ready)
                 return;
             var current = CurrentEditorPawn();
@@ -735,6 +835,7 @@ namespace Multiplayer.Compat
         {
             // Not saved: every peer starts a loaded game (join point included) without locks.
             editLocks.Clear();
+            suppressedWindows.Clear();
             releaseSent.Clear();
             resendLocks = clones.Count > 0;
         }
@@ -758,7 +859,7 @@ namespace Multiplayer.Compat
                     pair.Value.real = real;
                     pair.Value.realThings = AllThings(real).Where(t => t.thingIDNumber >= 0)
                         .GroupBy(t => t.thingIDNumber).ToDictionary(g => g.Key, g => g.First());
-                    BeginEdit(real.thingIDNumber, MP.PlayerName);
+                    Send(() => BeginEdit(real.thingIDNumber, MP.PlayerName));
                 }
             }
             if (!MP.IsHosting || editLocks.Count == 0 || UnityEngine.Time.frameCount % 60 != 0)
@@ -768,7 +869,7 @@ namespace Multiplayer.Compat
             {
                 if (present.Contains(owner) || !releaseSent.Add(owner))
                     continue;
-                ReleaseOwner(owner);
+                Send(() => ReleaseOwner(owner));
             }
             releaseSent.RemoveWhere(o => editLocks.Values.All(v => v.owner != o));
         }
