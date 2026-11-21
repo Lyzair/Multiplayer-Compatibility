@@ -1,6 +1,10 @@
 using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
+using System;
+using System.Linq;
+using RimWorld.Planet;
+using UnityEngine;
 using HarmonyLib;
 using Multiplayer.API;
 using RimWorld;
@@ -46,6 +50,7 @@ namespace Multiplayer.Compat
         private static void Init()
         {
             KeepStyleDefInMultiplayer();
+            SyncCustomizationSaves();
 
             var type = AccessTools.TypeByName("Worldbuilder.WorldObject_MapMarker");
             if (type == null)
@@ -108,6 +113,178 @@ namespace Multiplayer.Compat
         {
             if (!MP.IsInMultiplayer)
                 thing.StyleDef = style;
+        }
+
+        // Settlement / faction customization Save (lint-blind): Window_SettlementCustomization.SaveIndividualChanges and
+        // SaveToFaction, Window_FactionCustomization.SaveIndividualChanges write Settlement.Name, Faction.Name/color, the
+        // saved SettlementCustomData and World_ExposeData_Patch dictionaries from the window's fields on the clicking peer.
+        // The click sends the window's edited fields; every peer builds a fresh window for the target (its constructor reads
+        // the current data), overwrites the edited fields and runs the original save method on it.
+        private static Type settlementWindowType, factionWindowType;
+        private static MethodInfo settlementSave, settlementSaveToFaction, factionSave;
+        private static AccessTools.FieldRef<object, string> swSettlementName, swFactionName, swFactionDesc, swDesc, fwFactionName, fwDesc;
+        private static AccessTools.FieldRef<object, object> swCustomizationData;
+        private static FieldInfo swSettlement, fwFaction, selColor, selFactionIcon, selCulturalIcon, territoryColor, cdNarrative, cdFilePath, cdSyncToFile;
+        private static bool replayingSave;
+
+        private static void SyncCustomizationSaves()
+        {
+            settlementWindowType = AccessTools.TypeByName("Worldbuilder.Window_SettlementCustomization");
+            factionWindowType = AccessTools.TypeByName("Worldbuilder.Window_FactionCustomization");
+            var objectWindow = AccessTools.TypeByName("Worldbuilder.Window_WorldObjectCustomization");
+            var baseWindow = AccessTools.TypeByName("Worldbuilder.Window_BaseCustomization");
+            var dataType = AccessTools.TypeByName("Worldbuilder.CustomizationData");
+            if (settlementWindowType == null || factionWindowType == null || objectWindow == null || baseWindow == null || dataType == null)
+            {
+                Log.Warning("MPCompat :: Worldbuilder - could not find the settlement/faction customization windows, their Save stays unsynced");
+                return;
+            }
+
+            settlementSave = AccessTools.DeclaredMethod(settlementWindowType, "SaveIndividualChanges", Type.EmptyTypes);
+            settlementSaveToFaction = AccessTools.DeclaredMethod(settlementWindowType, "SaveToFaction", Type.EmptyTypes);
+            factionSave = AccessTools.DeclaredMethod(factionWindowType, "SaveIndividualChanges", Type.EmptyTypes);
+            swSettlement = AccessTools.DeclaredField(settlementWindowType, "settlement");
+            fwFaction = AccessTools.DeclaredField(factionWindowType, "faction");
+            selColor = AccessTools.DeclaredField(objectWindow, "selectedColor");
+            selFactionIcon = AccessTools.DeclaredField(objectWindow, "selectedFactionIconDef");
+            selCulturalIcon = AccessTools.DeclaredField(objectWindow, "selectedCulturalIconDef");
+            territoryColor = AccessTools.DeclaredField(objectWindow, "currentTerritoryColor");
+            var customizationData = AccessTools.DeclaredField(baseWindow, "customizationData");
+            cdNarrative = AccessTools.DeclaredField(dataType, "narrativeText");
+            cdFilePath = AccessTools.DeclaredField(dataType, "syncedFilePath");
+            cdSyncToFile = AccessTools.DeclaredField(dataType, "syncToExternalFile");
+            swSettlementName = AccessTools.FieldRefAccess<string>(settlementWindowType, "currentSettlementName");
+            swFactionName = AccessTools.FieldRefAccess<string>(settlementWindowType, "currentFactionName");
+            swFactionDesc = AccessTools.FieldRefAccess<string>(settlementWindowType, "currentFactionDescription");
+            swDesc = AccessTools.FieldRefAccess<string>(settlementWindowType, "currentDescription");
+            fwFactionName = AccessTools.FieldRefAccess<string>(factionWindowType, "currentFactionName");
+            fwDesc = AccessTools.FieldRefAccess<string>(factionWindowType, "currentDescription");
+            swCustomizationData = AccessTools.FieldRefAccess<object>(baseWindow, "customizationData");
+            if (new object[] { settlementSave, settlementSaveToFaction, factionSave, swSettlement, fwFaction, selColor, selFactionIcon, selCulturalIcon,
+                    territoryColor, customizationData, cdNarrative, cdFilePath, cdSyncToFile }.Any(x => x == null))
+            {
+                Log.Warning("MPCompat :: Worldbuilder - a customization window field or method is missing, their Save stays unsynced");
+                return;
+            }
+
+            MP.RegisterSyncMethod(typeof(Worldbuilder), nameof(SyncedSaveSettlement));
+            MP.RegisterSyncMethod(typeof(Worldbuilder), nameof(SyncedSaveFaction));
+            var prefix = new HarmonyMethod(typeof(Worldbuilder), nameof(PreSaveSettlement));
+            MpCompat.harmony.Patch(settlementSave, prefix: prefix);
+            MpCompat.harmony.Patch(settlementSaveToFaction, prefix: new HarmonyMethod(typeof(Worldbuilder), nameof(PreSaveSettlementToFaction)));
+            MpCompat.harmony.Patch(factionSave, prefix: new HarmonyMethod(typeof(Worldbuilder), nameof(PreSaveFaction)));
+        }
+
+        // [hasColor, r, g, b, a, territory r, g, b, a]
+        private static float[] PackColors(object window)
+        {
+            var color = (Color?)selColor.GetValue(window);
+            var territory = (Color)territoryColor.GetValue(window);
+            return
+            [
+                color.HasValue ? 1f : 0f, color?.r ?? 0f, color?.g ?? 0f, color?.b ?? 0f, color?.a ?? 0f,
+                territory.r, territory.g, territory.b, territory.a
+            ];
+        }
+
+        private static void UnpackColors(object window, float[] c)
+        {
+            selColor.SetValue(window, c[0] > 0.5f ? new Color(c[1], c[2], c[3], c[4]) : (Color?)null);
+            territoryColor.SetValue(window, new Color(c[5], c[6], c[7], c[8]));
+        }
+
+        private static bool PreSaveSettlement(Window __instance) => PreSaveSettlementImpl(__instance, false);
+        private static bool PreSaveSettlementToFaction(Window __instance) => PreSaveSettlementImpl(__instance, true);
+
+        private static bool PreSaveSettlementImpl(Window window, bool toFaction)
+        {
+            if (!MP.IsInMultiplayer || MP.IsExecutingSyncCommand || replayingSave)
+                return true;
+
+            var settlement = (Settlement)swSettlement.GetValue(window);
+            var name = swSettlementName(window);
+            // The empty-name check only shows a message; the faction-wide save has none.
+            if (settlement == null || (!toFaction && string.IsNullOrWhiteSpace(name)))
+                return true;
+
+            var data = swCustomizationData(window);
+            string[] texts =
+            [
+                name ?? "", swFactionName(window) ?? "", swFactionDesc(window) ?? "", swDesc(window) ?? "",
+                (string)cdNarrative.GetValue(data) ?? "", (string)cdFilePath.GetValue(data) ?? "",
+            ];
+            SyncedSaveSettlement(settlement, texts, (FactionDef)selFactionIcon.GetValue(window), (IdeoIconDef)selCulturalIcon.GetValue(window),
+                PackColors(window), (bool)cdSyncToFile.GetValue(data), toFaction);
+            if (toFaction)
+                window.Close(true);
+            return false;
+        }
+
+        private static void SyncedSaveSettlement(Settlement settlement, string[] texts, FactionDef factionIcon, IdeoIconDef culturalIcon,
+            float[] colors, bool syncToFile, bool toFaction)
+        {
+            if (settlement == null || texts == null || colors == null || colors.Length < 9 || texts.Length < 6)
+                return;
+
+            var window = (Window)Activator.CreateInstance(settlementWindowType, settlement);
+            swSettlementName(window) = texts[0];
+            swFactionName(window) = texts[1];
+            swFactionDesc(window) = texts[2];
+            swDesc(window) = texts[3];
+            var data = swCustomizationData(window);
+            cdNarrative.SetValue(data, texts[4]);
+            cdFilePath.SetValue(data, texts[5]);
+            cdSyncToFile.SetValue(data, syncToFile);
+            selFactionIcon.SetValue(window, factionIcon);
+            selCulturalIcon.SetValue(window, culturalIcon);
+            UnpackColors(window, colors);
+            replayingSave = true;
+            try
+            {
+                (toFaction ? settlementSaveToFaction : settlementSave).Invoke(window, null);
+            }
+            finally
+            {
+                replayingSave = false;
+            }
+        }
+
+        private static bool PreSaveFaction(Window __instance)
+        {
+            if (!MP.IsInMultiplayer || MP.IsExecutingSyncCommand || replayingSave)
+                return true;
+
+            var faction = (Faction)fwFaction.GetValue(__instance);
+            var name = fwFactionName(__instance);
+            if (faction == null || string.IsNullOrWhiteSpace(name))
+                return true;
+
+            SyncedSaveFaction(faction, [name, fwDesc(__instance) ?? ""], (FactionDef)selFactionIcon.GetValue(__instance),
+                (IdeoIconDef)selCulturalIcon.GetValue(__instance), PackColors(__instance));
+            __instance.Close(true);
+            return false;
+        }
+
+        private static void SyncedSaveFaction(Faction faction, string[] texts, FactionDef factionIcon, IdeoIconDef culturalIcon, float[] colors)
+        {
+            if (faction == null || texts == null || colors == null || colors.Length < 9 || texts.Length < 2)
+                return;
+
+            var window = (Window)Activator.CreateInstance(factionWindowType, faction);
+            fwFactionName(window) = texts[0];
+            fwDesc(window) = texts[1];
+            selFactionIcon.SetValue(window, factionIcon);
+            selCulturalIcon.SetValue(window, culturalIcon);
+            UnpackColors(window, colors);
+            replayingSave = true;
+            try
+            {
+                factionSave.Invoke(window, null);
+            }
+            finally
+            {
+                replayingSave = false;
+            }
         }
     }
 }
