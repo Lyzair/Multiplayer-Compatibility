@@ -40,6 +40,7 @@ namespace Multiplayer.Compat
                 (PatchKCSG, "KCSG (custom structure generation)", false),
                 (PatchFactionDiscovery, "Faction Discovery", false),
                 (PatchGenes, "Genes", false),
+                (PatchAnimalGenes, "Animal genes (prevent slaughter toggle)", true),
                 (PatchCooking, "Cooking", true),
                 (PatchDoorTeleporter, "Teleporter Doors", true),
                 (PatchSpecialTerrain, "Special Terrain", true),
@@ -190,6 +191,16 @@ namespace Multiplayer.Compat
                 "KCSG.KCSG_Skyfaller:SaveImpact",
                 "KCSG.KCSG_Skyfaller:Tick"
             ]);
+        }
+
+        // CompAnimalGenes.CompGetGizmosExtra: the "prevent slaughter" Command_Toggle flips autoslaughterActive on the
+        // clicking peer only; AutoSlaughterManager.CanEverAutoSlaughter reads it in the simulation (ordinal 0 is the
+        // isActive getter, 1 the toggle, 2 the dev "do birth").
+        private static void PatchAnimalGenes()
+        {
+            var type = AccessTools.TypeByName("VEF.AnimalGenes.CompAnimalGenes");
+            MpCompat.RegisterLambdaMethod(type, "CompGetGizmosExtra", 1);
+            MpCompat.RegisterLambdaMethod(type, "CompGetGizmosExtra", 2).SetDebugOnly();
         }
 
         private static void PatchGenes()
