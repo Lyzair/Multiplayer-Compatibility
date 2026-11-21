@@ -35,6 +35,17 @@ public class ResearchReinvented
         else
             MpCompat.harmony.Patch(regeneration, prefix: new HarmonyMethod(typeof(ResearchReinvented), nameof(NoRegenerationInInterface)));
 
+        // The surgery-chance preview (SurgeryOutcomeComp_MedicineQuality.XGetter, drawn by operation lists / health
+        // tabs on one peer) runs RR's XGetter prefix, which calls TendUtility_Patches.DoForObserver: the first
+        // available medicine opportunity gets ResearchChunkPerformed (saved currentProgress, research XP, motes) on
+        // the viewing peer only. The real surgery/tend calls run in the simulation; the interface preview must not
+        // award research (sync-lint ui-state DoForObserver, 27 witnesses, ISSUES #568).
+        var doForObserver = AccessTools.DeclaredMethod("PeteTimesSix.ResearchReinvented.HarmonyPatches.Medicine.TendUtility_Patches:DoForObserver");
+        if (doForObserver == null)
+            Log.Warning("MPCompat :: Research Reinvented - could not find TendUtility_Patches:DoForObserver, the surgery chance preview awards research on one peer");
+        else
+            MpCompat.harmony.Patch(doForObserver, prefix: new HarmonyMethod(typeof(ResearchReinvented), nameof(NoGenerationInInterface)));
+
         // GenerateOpportunities is also reached from the interface without a project change: the book description
         // (Book.DescriptionDetailed -> ReadingOutcomeDoerGainResearch.GetBenefitsString, RR prefix) asks
         // GetOpportunitiesFilterForProjects for every project the book teaches, and that generates each project not in
