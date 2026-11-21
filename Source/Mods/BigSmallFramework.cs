@@ -458,12 +458,12 @@ namespace Multiplayer.Compat
                 postfix: new HarmonyMethod(typeof(BigSmallFramework), nameof(PostExposePiloted)));
         }
 
-        private static bool PreCapModsPostfix(Hediff __instance, [HarmonyArgument(1)] ref List<PawnCapacityModifier> capMods)
+        private static bool PreCapModsPostfix([HarmonyArgument(0)] Hediff hediff, [HarmonyArgument(1)] ref List<PawnCapacityModifier> capMods)
         {
             if (!MP.IsInMultiplayer || InSimulation())
                 return true;
 
-            if (pilotedCachedCapModsField.GetValue(__instance) is List<PawnCapacityModifier> { Count: > 0 } cached)
+            if (pilotedCachedCapModsField.GetValue(hediff) is List<PawnCapacityModifier> { Count: > 0 } cached)
                 capMods = cached;
 
             return false;
