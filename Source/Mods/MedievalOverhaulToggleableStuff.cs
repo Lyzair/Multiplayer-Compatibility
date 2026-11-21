@@ -18,10 +18,10 @@ namespace Multiplayer.Compat
         {
             // CompThermostat: the target temperature (saved, drives heat output and fuel use) is written from the
             // raise/lower buttons (Button's display-class lambda, captures this + offset) and the reset gizmo
-            // (CompGetGizmosExtra b__23_0), both in the clicking peer's interface only.
+            // (CompGetGizmosExtra b__23_0, a plain instance lambda on the comp: the method is not an iterator-closure, so parent MethodType is Normal), both in the clicking peer's interface only.
             var type = AccessTools.TypeByName("MedievalOverhaulToggleableStuff.CompThermostat");
             MpCompat.RegisterLambdaDelegate(type, "Button", 0);
-            MpCompat.RegisterLambdaMethod(type, nameof(ThingComp.CompGetGizmosExtra), MethodType.Enumerator, 0);
+            MpCompat.RegisterLambdaMethod(type, "CompGetGizmosExtra", 0);
         }
     }
 }
