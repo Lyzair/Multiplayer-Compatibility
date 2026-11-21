@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using Multiplayer.API;
 using UnityEngine;
@@ -69,7 +70,64 @@ namespace Multiplayer.Compat
 
             InitLocalSettings(holdFormationType);
             InitSpiritCaches();
+            InitSettingsInvertButton();
         }
+
+        #region Settings window: invert hold formation on every pawn
+
+        // Mod settings > "Vanilla mode: invert all" (CombatMod.InvertAllHoldFormation, called from
+        // DoSettingsWindowContents) flips CompHoldFormation._holdFormation on every pawn of every map. Scribe-saved and
+        // read by combat AI, but run from the window it flipped the clicking peer's pawns only (not idempotent, so
+        // the settings file sync does not cover it). The call site is redirected to a synced wrapper (settings-sweep q13).
+        private static MethodInfo invertAllMethod;
+        private static Type combatModType;
+
+        private static void InitSettingsInvertButton()
+        {
+            combatModType = AccessTools.TypeByName("DynamicAnimeCombat.CombatMod");
+            invertAllMethod = combatModType == null ? null : AccessTools.DeclaredMethod(combatModType, "InvertAllHoldFormation");
+            var window = combatModType == null ? null : AccessTools.DeclaredMethod(combatModType, "DoSettingsWindowContents");
+            if (invertAllMethod == null || window == null)
+            {
+                Log.Warning("MPCompat :: DynamicAnimeCombat - could not find CombatMod.InvertAllHoldFormation/DoSettingsWindowContents, the invert button stays per peer");
+                return;
+            }
+
+            MP.RegisterSyncMethod(typeof(DynamicAnimeCombat), nameof(SyncedInvertAllHoldFormation));
+            MpCompat.harmony.Patch(window, transpiler: new HarmonyMethod(typeof(DynamicAnimeCombat), nameof(InvertButtonToWrapper)));
+        }
+
+        private static void SyncedInvertAllHoldFormation()
+            => invertAllMethod.Invoke(LoadedModManager.runningModClasses[combatModType], null);
+
+        // Stack at the call site: the mod instance. Outside a session the original runs.
+        private static void InvertAllFromSettings(object mod)
+        {
+            if (MP.IsInMultiplayer && !MP.IsExecutingSyncCommand)
+                SyncedInvertAllHoldFormation();
+            else
+                invertAllMethod.Invoke(mod, null);
+        }
+
+        private static IEnumerable<CodeInstruction> InvertButtonToWrapper(IEnumerable<CodeInstruction> instructions)
+        {
+            var wrapper = AccessTools.DeclaredMethod(typeof(DynamicAnimeCombat), nameof(InvertAllFromSettings));
+            var replaced = 0;
+            foreach (var ins in instructions)
+            {
+                if ((ins.opcode == OpCodes.Call || ins.opcode == OpCodes.Callvirt) && ins.operand is MethodInfo mi && mi == invertAllMethod)
+                {
+                    ins.opcode = OpCodes.Call;
+                    ins.operand = wrapper;
+                    replaced++;
+                }
+                yield return ins;
+            }
+            if (replaced != 1)
+                Log.Warning($"MPCompat :: DynamicAnimeCombat - settings invert button: redirected {replaced} of 1 calls");
+        }
+
+        #endregion
 
         #region Per-pawn combat settings
 
