@@ -104,6 +104,7 @@ namespace Multiplayer.Compat
         private static AccessTools.FieldRef<Pawn, int> deadlifeDustFactionTickField;
         private static AccessTools.FieldRef<OutfitForcedHandler, List<Apparel>> forcedApsField;
         private static AccessTools.FieldRef<Bill, int> billLoadIdField;
+        private static AccessTools.FieldRef<Pawn_AgeTracker, int> cachedLifeStageIndexField;
 
         private static bool ready;
 
@@ -166,6 +167,7 @@ namespace Multiplayer.Compat
             deadlifeDustFactionTickField = AccessTools.FieldRefAccess<Pawn, int>("deadlifeDustFactionTick");
             forcedApsField = AccessTools.FieldRefAccess<OutfitForcedHandler, List<Apparel>>("forcedAps");
             billLoadIdField = AccessTools.FieldRefAccess<Bill, int>("loadID");
+            cachedLifeStageIndexField = AccessTools.FieldRefAccess<Pawn_AgeTracker, int>("cachedLifeStageIndex");
 
             ready = writeExposableMethod != null && readExposableMethod != null && loadDocumentMethod != null &&
                     xmlToByteArrayMethod != null && sharedCrossRefsProperty != null && thingsByIdRegister != null &&
@@ -633,6 +635,14 @@ namespace Multiplayer.Compat
             if (clone == null)
                 return null;
 
+            // Gene.pawn is saved as a reference: it resolved to the real pawn (same load id, already registered), so
+            // gene code run by the editor on the copy (PostRemove, Notify_GenesChanged...) would change the real pawn.
+            PointGenesAt(clone);
+            // A loaded age tracker has no life stage cached; the first read outside a load "starts" the current stage
+            // with previousLifeStage = null (LifeStageWorker_HumanlikeAdult NREs for colonists). Same stage as the real pawn.
+            if (clone.ageTracker != null && real.ageTracker != null)
+                cachedLifeStageIndexField(clone.ageTracker) = cachedLifeStageIndexField(real.ageTracker);
+
             PawnComponentsUtility.CreateInitialComponents(clone);
             clones[clone] = state;
 
@@ -664,6 +674,9 @@ namespace Multiplayer.Compat
                     edit.trackers[field] = (IExposable)AccessTools.Field(typeof(Pawn), field).GetValue(clone);
                     changed = true;
                 }
+                // The life stage the editor showed: applied as the new age tracker's cache (see ApplyPayload).
+                if (edit.trackers.ContainsKey("ageTracker") && clone.ageTracker != null)
+                    edit.lifeStageIndex = cachedLifeStageIndexField(clone.ageTracker);
 
                 var name = clone.Name == null ? null : WriteExposable(clone.Name);
                 if (name != null && (state.name == null || !name.SequenceEqual(state.name)))
@@ -925,6 +938,7 @@ namespace Multiplayer.Compat
 
             var oldHealthState = target.health?.State ?? PawnHealthState.Mobile;
             var oldApparel = target.apparel?.WornApparel?.ToList();
+            var oldLifeStageIndex = target.ageTracker == null ? -1 : cachedLifeStageIndexField(target.ageTracker);
 
             foreach (var pair in edit.trackers)
             {
@@ -932,6 +946,22 @@ namespace Multiplayer.Compat
                     continue;
                 AccessTools.Field(typeof(Pawn), pair.Key).SetValue(target, pair.Value);
             }
+
+            // A loaded age tracker has cachedLifeStageIndex -1: the first DevelopmentalStage read (needs, stats) would
+            // run RecalculateLifeStageIndex in Playing state and "start" the current life stage with
+            // previousLifeStage = null - LifeStageWorker_HumanlikeAdult.Notify_LifeStageStarted dereferences it for
+            // colonists (live 0.8.33/0.8.35 NRE "should have Need Chemical_Alcohol"), and a real stage change would
+            // re-run backstory replacement (vanilla, ZCB) over what the editor set. The editor copy already went
+            // through any stage change: take its stage (payload), else keep the pawn's own.
+            if (edit.trackers.TryGetValue("ageTracker", out var age) && age is Pawn_AgeTracker newAge)
+            {
+                var index = edit.lifeStageIndex >= 0 ? edit.lifeStageIndex : oldLifeStageIndex;
+                var stages = target.RaceProps?.lifeStageAges;
+                if (index >= 0 && stages != null && index < stages.Count)
+                    cachedLifeStageIndexField(newAge) = index;
+            }
+            if (edit.trackers.ContainsKey("genes"))
+                PointGenesAt(target);
 
             // New objects made in the editor carry interface (negative) ids: real ids now, in payload order.
             var newReferenceables = new List<ILoadReferenceable>();
@@ -973,10 +1003,18 @@ namespace Multiplayer.Compat
             if (edit.ideoChanged && target.ideo != null && edit.ideo != null && target.ideo.Ideo != edit.ideo)
                 target.ideo.SetIdeo(edit.ideo);
 
-            Notify(target, edit);
+            Notify(target, edit, oldLifeStageIndex);
         }
 
-        private static void Notify(Pawn target, CharacterEditorPawnEdit edit)
+        private static void PointGenesAt(Pawn pawn)
+        {
+            if (pawn.genes?.GenesListForReading == null)
+                return;
+            foreach (var gene in pawn.genes.GenesListForReading)
+                gene.pawn = pawn;
+        }
+
+        private static void Notify(Pawn target, CharacterEditorPawnEdit edit, int oldLifeStageIndex)
         {
             void Try(Action action)
             {
@@ -990,6 +1028,9 @@ namespace Multiplayer.Compat
                 Try(() => target.jobs.StopAll());
             if (touchesGear)
                 Try(() => target.meleeVerbs?.Notify_PawnDespawned());
+            if (target.ageTracker != null && cachedLifeStageIndexField(target.ageTracker) != oldLifeStageIndex &&
+                target.SpawnedOrAnyParentSpawned)
+                Try(() => PawnComponentsUtility.AddAndRemoveDynamicComponents(target));
             Try(() => target.health?.hediffSet?.DirtyCache());
             Try(() => target.health?.capacities?.Notify_CapacityLevelsDirty());
             Try(() => target.health?.summaryHealth?.Notify_HealthChanged());
@@ -1083,8 +1124,24 @@ namespace Multiplayer.Compat
         private static Dictionary<string, ILoadReferenceable> SharedCrossRefsDict() =>
             sharedCrossRefsProperty.GetValue(null) is LoadedObjectDirectory dir ? allObjectsByLoadID(dir) : null;
 
-        private static byte[] WriteExposable(IExposable obj) =>
-            (byte[])writeExposableMethod.Invoke(null, new object[] { obj, "root", false, null });
+        // Trackers and the payload reference live objects on purpose (the pawn itself via Gene.pawn, other pawns in
+        // memories, ideo / precepts / policies): they resolve against the live game on load, and the sender's dry run
+        // refuses a payload whose references do not. Scribe's "referenced but is not deep-saved" warning (with a full
+        // stack each) is noise for these writes.
+        private static bool writing;
+
+        private static byte[] WriteExposable(IExposable obj)
+        {
+            writing = true;
+            try
+            {
+                return (byte[])writeExposableMethod.Invoke(null, new object[] { obj, "root", false, null });
+            }
+            finally
+            {
+                writing = false;
+            }
+        }
 
         // Multiplayer's shared cross-ref table does not hold every live game object (live 0.8.33 on a joined client:
         // Ideo_21, ApparelPolicy / DrugPolicy / FoodPolicy unresolved, Pawn_IdeoTracker PostLoadInit NRE). Each load
@@ -1148,11 +1205,14 @@ namespace Multiplayer.Compat
             }
         }
 
-        private static void PreLogWarning(string text)
+        private static bool PreLogWarning(string text)
         {
+            if (writing && text != null && text.Contains("but is not deep-saved"))
+                return false;
             if (unresolvedReferences != null && text != null && text.StartsWith("Could not resolve reference") &&
                 !text.Contains("by using thingIDNumber instead"))
                 unresolvedReferences.Add(text);
+            return true;
         }
 
         private static byte[] Gzip(byte[] data)
@@ -1189,6 +1249,7 @@ namespace Multiplayer.Compat
         public Ideo ideo;
         public string factionLoadId;
         public string ideoLoadId;
+        public int lifeStageIndex = -1;
 
         public void ExposeData()
         {
@@ -1216,6 +1277,7 @@ namespace Multiplayer.Compat
             Scribe_References.Look(ref ideo, "ideo");
             Scribe_Values.Look(ref factionLoadId, "factionLoadId");
             Scribe_Values.Look(ref ideoLoadId, "ideoLoadId");
+            Scribe_Values.Look(ref lifeStageIndex, "lifeStageIndex", -1);
         }
     }
 }
