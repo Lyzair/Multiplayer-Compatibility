@@ -463,6 +463,10 @@ namespace Multiplayer.Compat
             if (!MP.IsInMultiplayer || InSimulation())
                 return true;
 
+            // CapMods_Postfix is a postfix on every hediff's CapMods; only Piloted hediffs carry the cache.
+            if (!pilotedCachedCapModsField.DeclaringType!.IsInstanceOfType(hediff))
+                return true;
+
             if (pilotedCachedCapModsField.GetValue(hediff) is List<PawnCapacityModifier> { Count: > 0 } cached)
                 capMods = cached;
 
