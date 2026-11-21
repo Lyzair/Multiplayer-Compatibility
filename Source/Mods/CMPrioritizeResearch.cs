@@ -2,6 +2,7 @@ using HarmonyLib;
 using Multiplayer.API;
 using RimWorld;
 using Verse;
+using Verse.AI;
 
 namespace Multiplayer.Compat
 {
@@ -45,44 +46,64 @@ namespace Multiplayer.Compat
 
             MpCompat.RegisterLambdaDelegate(type, "Postfix", 0);
 
-            // The "Prioritize Research" float-menu option (Patch_Research_GetSingleOption_Prefix) goes
-            // through the synced TryTakeOrderedJobPrioritizedWork, but then calls
-            // ResearchJobEnforcer.SetTarget on the clicking peer only. The enforcer's MapComponentTick
-            // re-issues the Research job whenever the pawn is on another job, so only that peer does,
-            // and its job state diverges. Route SetTarget through a synced wrapper when called from the UI.
+            // The "Prioritize Research" float-menu option (Patch_Research_GetSingleOption_Prefix) calls
+            // pawn.jobs.ClearQueuedJobs and ResearchJobEnforcer.SetTarget on the clicking peer only; just
+            // the TryTakeOrderedJobPrioritizedWork between them is synced. The enforcer's MapComponentTick
+            // re-issues the Research job whenever the pawn is on another job, so only that peer does, and
+            // the unsynced queue clear changes the pawn's job queue ticks before the order arrives. The
+            // whole lambda body is replaced by one synced method in the interface.
             enforcerType = AccessTools.TypeByName("Global+ResearchJobEnforcer");
-            var setTarget = AccessTools.DeclaredMethod(enforcerType, "SetTarget");
-            if (setTarget == null)
+            setTargetMethod = AccessTools.DeclaredMethod(enforcerType, "SetTarget");
+            var optionType = AccessTools.TypeByName("Global+Patch_Research_GetSingleOption_Prefix");
+            var lambda = optionType == null ? null : MpMethodUtil.GetLambda(optionType, "Prefix", lambdaOrdinal: 0);
+            if (setTargetMethod == null || lambda == null)
             {
-                Log.Warning("MPCompat :: CMPrioritizeResearch - could not find ResearchJobEnforcer.SetTarget");
+                Log.Warning("MPCompat :: CMPrioritizeResearch - could not find ResearchJobEnforcer.SetTarget or the Prioritize Research option lambda");
                 return;
             }
 
-            MP.RegisterSyncMethod(typeof(CMPrioritizeResearch), nameof(SetTargetSynced));
-            MpCompat.harmony.Patch(setTarget, prefix: new HarmonyMethod(typeof(CMPrioritizeResearch), nameof(PreSetTarget)));
+            lambdaPawn = AccessTools.FieldRefAccess<Pawn>(lambda.DeclaringType, "pawn");
+            lambdaBench = AccessTools.FieldRefAccess<Thing>(lambda.DeclaringType, "bench");
+            lambdaWorkGiver = AccessTools.FieldRefAccess<WorkGiverDef>(lambda.DeclaringType, "workGiver");
+            lambdaContext = AccessTools.FieldRefAccess<FloatMenuContext>(lambda.DeclaringType, "context");
+            MP.RegisterSyncMethod(typeof(CMPrioritizeResearch), nameof(SyncedPrioritizeResearch));
+            MpCompat.harmony.Patch(lambda, prefix: new HarmonyMethod(typeof(CMPrioritizeResearch), nameof(PreOptionLambda)));
         }
+
+        private static System.Reflection.MethodInfo setTargetMethod;
+        private static AccessTools.FieldRef<object, Pawn> lambdaPawn;
+        private static AccessTools.FieldRef<object, Thing> lambdaBench;
+        private static AccessTools.FieldRef<object, WorkGiverDef> lambdaWorkGiver;
+        private static AccessTools.FieldRef<object, FloatMenuContext> lambdaContext;
 
         private static System.Type enforcerType;
 
-        private static bool PreSetTarget(Pawn p, Building b)
+        private static bool PreOptionLambda(object __instance)
         {
             if (!MP.IsInMultiplayer || !MP.InInterface)
                 return true;
 
-            SetTargetSynced(p, b);
+            SyncedPrioritizeResearch(lambdaPawn(__instance), lambdaBench(__instance), lambdaWorkGiver(__instance), lambdaContext(__instance).ClickedCell);
             return false;
         }
 
-        private static void SetTargetSynced(Pawn pawn, Building bench)
+        // Mirrors the lambda body: queue clear, the prioritised Research job, then the enforcer target.
+        private static void SyncedPrioritizeResearch(Pawn pawn, Thing bench, WorkGiverDef workGiver, IntVec3 cell)
         {
-            if (pawn?.Map == null)
+            if (pawn?.Map == null || bench == null || workGiver == null)
                 return;
+
+            var job = JobMaker.MakeJob(JobDefOf.Research, bench);
+            job.playerForced = true;
+            job.count = 5134;
+            pawn.jobs.ClearQueuedJobs();
+            pawn.jobs.TryTakeOrderedJobPrioritizedWork(job, workGiver.Worker, cell);
 
             var enforcer = pawn.Map.components.Find(c => enforcerType.IsInstanceOfType(c));
             if (enforcer == null)
                 return;
 
-            AccessTools.DeclaredMethod(enforcerType, "SetTarget").Invoke(enforcer, [pawn, bench]);
+            setTargetMethod.Invoke(enforcer, [pawn, bench]);
         }
     }
 }
