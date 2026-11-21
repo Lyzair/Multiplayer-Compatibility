@@ -664,6 +664,7 @@ namespace Multiplayer.Compat
             {
                 var edit = new CharacterEditorPawnEdit();
                 var changed = false;
+                SettleClone(clone);
                 var current = SerializeTrackers(clone);
                 foreach (var field in TrackerFields)
                 {
@@ -727,6 +728,42 @@ namespace Multiplayer.Compat
             {
                 Log.Error($"MPCompat :: Character Editor: could not send the edit of {state.real}: {e}");
                 Send(() => ApplyEdit(state.real.thingIDNumber, null));
+            }
+        }
+
+        // What loading or a life stage change would otherwise compute while the edit is applied - on every peer, from
+        // Rand - is settled here on the copy and travels in the payload: the stage index, growth points (a loaded
+        // juvenile age tracker with growthPoints -1 simulates them from Rand) and the body type for the stage (vanilla
+        // only re-picks it on a baby -> child / child -> adult start; a load turns a child's adult body into Child).
+        private static void SettleClone(Pawn clone)
+        {
+            var age = clone.ageTracker;
+            if (age == null)
+                return;
+            Rand.PushState();
+            try
+            {
+                _ = age.CurLifeStageIndex;
+                if (age.growthPoints < 0f)
+                    age.TrySimulateGrowthPoints();
+                var story = clone.story;
+                if (ModsConfig.BiotechActive && story != null && clone.RaceProps.Humanlike)
+                {
+                    var stage = clone.DevelopmentalStage;
+                    var wrongBody = stage.Juvenile()
+                        ? story.bodyType != (stage == DevelopmentalStage.Baby ? BodyTypeDefOf.Baby : BodyTypeDefOf.Child)
+                        : story.bodyType == BodyTypeDefOf.Child || story.bodyType == BodyTypeDefOf.Baby;
+                    if (wrongBody)
+                        story.bodyType = PawnGenerator.GetBodyTypeFor(clone);
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"MPCompat :: Character Editor: could not settle the editor copy {clone}: {e}");
+            }
+            finally
+            {
+                Rand.PopState();
             }
         }
 
@@ -910,7 +947,12 @@ namespace Multiplayer.Compat
                     thingsByIdUnregister(thingsById, thing);
             }
 
+            // Loading constructs the trackers against the pawn as it is before the apply: Pawn_NeedsTracker's constructor
+            // adds the needs the old pawn should have, each drawing its initial level from Rand, and the loaded list then
+            // replaces them (live 0.8.36 desync: an adult -> child edit, Need_Joy drawn on the host only). Nothing the
+            // load draws may reach the world Rand; the seed comes from the command's own data.
             CharacterEditorPawnEdit edit;
+            Rand.PushState(Gen.HashCombineInt(target.thingIDNumber, payload.Length));
             try
             {
                 CharacterEditorPawnEdit.loadTarget = target;
@@ -922,6 +964,7 @@ namespace Multiplayer.Compat
             finally
             {
                 CharacterEditorPawnEdit.loadTarget = null;
+                Rand.PopState();
             }
             if (edit == null)
             {
@@ -1003,7 +1046,7 @@ namespace Multiplayer.Compat
             if (edit.ideoChanged && target.ideo != null && edit.ideo != null && target.ideo.Ideo != edit.ideo)
                 target.ideo.SetIdeo(edit.ideo);
 
-            Notify(target, edit, oldLifeStageIndex);
+            Notify(target, edit);
         }
 
         private static void PointGenesAt(Pawn pawn)
@@ -1014,7 +1057,7 @@ namespace Multiplayer.Compat
                 gene.pawn = pawn;
         }
 
-        private static void Notify(Pawn target, CharacterEditorPawnEdit edit, int oldLifeStageIndex)
+        private static void Notify(Pawn target, CharacterEditorPawnEdit edit)
         {
             void Try(Action action)
             {
@@ -1028,8 +1071,8 @@ namespace Multiplayer.Compat
                 Try(() => target.jobs.StopAll());
             if (touchesGear)
                 Try(() => target.meleeVerbs?.Notify_PawnDespawned());
-            if (target.ageTracker != null && cachedLifeStageIndexField(target.ageTracker) != oldLifeStageIndex &&
-                target.SpawnedOrAnyParentSpawned)
+            // Not "did the stage change": the old stage is this peer's pre-apply state. Idempotent, post-apply state only.
+            if (edit.trackers.ContainsKey("ageTracker") && target.SpawnedOrAnyParentSpawned)
                 Try(() => PawnComponentsUtility.AddAndRemoveDynamicComponents(target));
             Try(() => target.health?.hediffSet?.DirtyCache());
             Try(() => target.health?.capacities?.Notify_CapacityLevelsDirty());
