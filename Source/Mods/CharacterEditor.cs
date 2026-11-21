@@ -1,0 +1,855 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Reflection;
+using System.Xml;
+using HarmonyLib;
+using Multiplayer.API;
+using RimWorld;
+using Verse;
+
+namespace Multiplayer.Compat
+{
+    /// <summary>Character Editor by void</summary>
+    /// <see href="https://steamcommunity.com/sharedfiles/filedetails/?id=1874644848"/>
+    // The editor window (CEditor.EditorUI) writes straight into the edited pawn - hundreds of tool methods
+    // (traits, skills, genes, hediffs, apparel, weapons, needs, records, appearance, age...), all on the
+    // peer that has the window open. Syncing each tool is not workable, so the edit is synced as a whole:
+    //
+    // - The window never edits the real pawn in multiplayer. CEditor.set_Pawn (the one place the window's
+    //   pawn changes: opening, picking another pawn, closing) hands it a throw-away clone instead - a Scribe
+    //   round trip of the real pawn, made in the interface. The real pawn stays untouched while the game keeps
+    //   ticking (Multiplayer cannot pause for one player, so editing the real pawn and restoring it later
+    //   would leak into the ticks of the editing peer).
+    // - When the window leaves the clone (another pawn picked, window closed), the clone's trackers are
+    //   compared with their state at clone time; the changed ones (plus name, gender, faction, ideoligion) are
+    //   Scribe-saved, gzipped and sent as one synced call, ApplyEdit, which loads them into the real pawn on
+    //   every peer - the sender included - from the same bytes.
+    // - Things, hediffs, genes, abilities and bills the editor created in the interface carry Multiplayer's
+    //   negative local ids; ApplyEdit gives them real ids inside the synced call, in payload order.
+    // - The clone's own registrations are repaired: loading or editing the clone's containers would overwrite
+    //   the real things' entries in Multiplayer's ThingsById / shared cross-refs (same thing ids).
+    // - Calls on the clone that reach game-wide state act locally (faction, ideoligion, downed) or are refused
+    //   (death); features that create, delete, move or spawn pawns and things, change race or mutant state,
+    //   load presets, edit relations, ideoligions, mental states or inspirations are refused in multiplayer.
+    // - Character Editor's grave / cryptosleep casket open the editor from TryAcceptThing, a job toil that
+    //   runs on every peer: the window is not opened outside the interface any more (select the casket and
+    //   open the editor), and the grave's EjectContents override, called from the window's Close, is synced.
+    [MpCompatFor("void.charactereditor")]
+    public class CharacterEditor
+    {
+        // Pawn trackers the editor changes and ApplyEdit replaces as a whole when they differ.
+        internal static readonly string[] TrackerFields =
+        {
+            "story", "ageTracker", "skills", "genes", "health", "apparel", "equipment", "inventory",
+            "abilities", "needs", "records", "workSettings", "royalty", "psychicEntropy", "style",
+        };
+
+        // Removed from the clone's XML: their loading registers the pawn with buildings / other pawns
+        // (Pawn_Ownership claims beds, Pawn_RelationsTracker adds itself to the other pawns), or holds
+        // live job / path state. CreateInitialComponents gives the clone fresh ones.
+        private static readonly string[] StripFromClone =
+        {
+            "ownership", "social", "jobs", "pather", "connections", "mechanitor", "roping",
+        };
+
+        private class CloneState
+        {
+            public Pawn real;
+            public Dictionary<string, byte[]> baseline;
+            public byte[] name;
+            public Gender gender;
+            public Faction faction;
+            public Ideo ideo;
+            public Dictionary<int, Thing> realThings;
+        }
+
+        private static readonly Dictionary<Pawn, CloneState> clones = new();
+
+        private static Type ceditorType;
+        private static FastInvokeHandler apiGetter;
+        private static AccessTools.FieldRef<object, object> ceditorDataField;
+        private static AccessTools.FieldRef<object, Pawn> modDataPawnField;
+
+        // Multiplayer internals
+        private static MethodInfo writeExposableMethod;
+        private static MethodInfo readExposableMethod;
+        private static MethodInfo loadDocumentMethod;
+        private static MethodInfo xmlToByteArrayMethod;
+        private static PropertyInfo sharedCrossRefsProperty;
+        private static PropertyInfo thingsByIdProperty;
+        private static FastInvokeHandler thingsByIdRegister;
+        private static FastInvokeHandler thingsByIdUnregister;
+        private static FastInvokeHandler thingsByIdGetValueSafe;
+        private static AccessTools.FieldRef<LoadedObjectDirectory, Dictionary<string, ILoadReferenceable>> allObjectsByLoadID;
+
+        private static AccessTools.FieldRef<Pawn_HealthTracker, PawnHealthState> healthStateField;
+        private static AccessTools.FieldRef<Pawn_IdeoTracker, Ideo> ideoField;
+        private static AccessTools.FieldRef<Pawn, Faction> deadlifeDustFactionField;
+        private static AccessTools.FieldRef<Pawn, int> deadlifeDustFactionTickField;
+        private static AccessTools.FieldRef<OutfitForcedHandler, List<Apparel>> forcedApsField;
+        private static AccessTools.FieldRef<Bill, int> billLoadIdField;
+
+        private static bool ready;
+        private static string lastMessage;
+        private static float lastMessageTime;
+
+        public CharacterEditor(ModContentPack mod)
+        {
+            MP.RegisterSyncMethod(typeof(CharacterEditor), nameof(ApplyEdit));
+
+            // The grave overrides EjectContents (Multiplayer syncs the Building_Casket / CryptosleepCasket ones,
+            // which an override bypasses); the casket uses the base one.
+            MP.RegisterSyncMethod(AccessTools.DeclaredMethod("CharacterEditor.CharacterEditorGrave:EjectContents"));
+
+            // Patching CE types runs their static constructors (Label, PlacingTool...): wait for defs.
+            LongEventHandler.ExecuteWhenFinished(Init);
+        }
+
+        private static void Init()
+        {
+            ceditorType = AccessTools.TypeByName("CharacterEditor.CEditor");
+            var modDataType = AccessTools.Inner(ceditorType, "ModData");
+            apiGetter = MethodInvoker.GetHandler(AccessTools.PropertyGetter(ceditorType, "API"));
+            ceditorDataField = AccessTools.FieldRefAccess<object, object>(AccessTools.Field(ceditorType, "data"));
+            modDataPawnField = AccessTools.FieldRefAccess<object, Pawn>(AccessTools.Field(modDataType, "p"));
+
+            var scribeUtil = AccessTools.TypeByName("Multiplayer.Client.ScribeUtil");
+            writeExposableMethod = AccessTools.Method(scribeUtil, "WriteExposable");
+            readExposableMethod = AccessTools.Method(scribeUtil, "ReadExposable");
+            loadDocumentMethod = AccessTools.Method(scribeUtil, "LoadDocument");
+            xmlToByteArrayMethod = AccessTools.Method(scribeUtil, "XmlToByteArray");
+            sharedCrossRefsProperty = AccessTools.Property(scribeUtil, "sharedCrossRefs");
+            thingsByIdProperty = AccessTools.Property(AccessTools.TypeByName("Multiplayer.Client.Multiplayer"), "ThingsById");
+            var thingsByIdType = thingsByIdProperty?.PropertyType;
+            if (thingsByIdType != null)
+            {
+                thingsByIdRegister = MethodInvoker.GetHandler(AccessTools.Method(thingsByIdType, "Register"));
+                thingsByIdUnregister = MethodInvoker.GetHandler(AccessTools.Method(thingsByIdType, "Unregister"));
+                thingsByIdGetValueSafe = MethodInvoker.GetHandler(AccessTools.Method(thingsByIdType, "GetValueSafe"));
+            }
+            allObjectsByLoadID = AccessTools.FieldRefAccess<LoadedObjectDirectory, Dictionary<string, ILoadReferenceable>>("allObjectsByLoadID");
+            healthStateField = AccessTools.FieldRefAccess<Pawn_HealthTracker, PawnHealthState>("healthState");
+            ideoField = AccessTools.FieldRefAccess<Pawn_IdeoTracker, Ideo>("ideo");
+            deadlifeDustFactionField = AccessTools.FieldRefAccess<Pawn, Faction>("deadlifeDustFaction");
+            deadlifeDustFactionTickField = AccessTools.FieldRefAccess<Pawn, int>("deadlifeDustFactionTick");
+            forcedApsField = AccessTools.FieldRefAccess<OutfitForcedHandler, List<Apparel>>("forcedAps");
+            billLoadIdField = AccessTools.FieldRefAccess<Bill, int>("loadID");
+
+            ready = writeExposableMethod != null && readExposableMethod != null && loadDocumentMethod != null &&
+                    xmlToByteArrayMethod != null && sharedCrossRefsProperty != null && thingsByIdRegister != null &&
+                    thingsByIdUnregister != null && thingsByIdGetValueSafe != null && ceditorDataField != null &&
+                    modDataPawnField != null;
+            if (!ready)
+                Log.Error("MPCompat :: Character Editor: could not resolve Multiplayer's ScribeUtil / ThingsById or CEditor.data; " +
+                          "the editor is disabled in multiplayer.");
+
+            var harmony = MpCompat.harmony;
+            var setPawn = AccessTools.PropertySetter(ceditorType, "Pawn");
+            harmony.Patch(setPawn,
+                prefix: new HarmonyMethod(typeof(CharacterEditor), nameof(PreSetPawn)),
+                postfix: new HarmonyMethod(typeof(CharacterEditor), nameof(PostSetPawn)));
+
+            // Opened from simulation (grave / casket TryAcceptThing): not outside the interface.
+            harmony.Patch(AccessTools.DeclaredMethod(ceditorType, "StartEditor"),
+                prefix: new HarmonyMethod(typeof(CharacterEditor), nameof(PreStartEditor)));
+
+            // Refused in multiplayer: creates, deletes, moves or spawns pawns / things outside the edited pawn.
+            var refused = new (string type, string[] methods)[]
+            {
+                ("CharacterEditor.PawnxTool", new[]
+                {
+                    "Delete", "DeleteAllPawns", "AddOrCreateNewPawn", "AddOrCreateExistingPawn", "ClonePawn", "CreateNewPawn",
+                    "ReplacePawnWithPawnOfSameRace", "TeleportPawn", "RecruitPawn", "EnslavePawn", "SpawnPawn",
+                    "SpawnOrPassPawn", "PassToWorld", "SetUnsetMutant", "MakeSpecialMutant",
+                }),
+                ("CharacterEditor.PresetPawn", new[] { "LoadPawn", "GeneratePawn" }),
+                ("CharacterEditor.RaceTool", new[] { "ChangeRace" }),
+                ("CharacterEditor.ThingTool", new[] { "Spawn", "BeginBuyItem" }),
+                ("CharacterEditor.PlacingTool", new[]
+                {
+                    "DropThingWithPod", "DropAllSelectedWithPod", "DropSelectedWithPod", "DropPawnWithPod", "PlaceInCustomPosition",
+                    "PlaceMultiplePawnsInCustomPosition", "DoPlaceMultiplePawns", "PlaceNearPawn", "JustPlace", "PlaceInPosition",
+                    "TryCloneOrAbort", "DeletePawnFromCustomPosition", "BeginTeleportCustomPawn", "BeginTeleportPawn", "Destroy",
+                    "ClearCell",
+                }),
+                ("CharacterEditor.CEditor+EditorUI+BlockSocial", new[]
+                {
+                    "AAddIndirectRelation", "AAddRelation", "AChangeInspiration", "AChangeMentalState",
+                }),
+            };
+            var refusePrefix = new HarmonyMethod(typeof(CharacterEditor), nameof(RefuseInInterface));
+            foreach (var (typeName, methods) in refused)
+            {
+                var type = AccessTools.TypeByName(typeName);
+                if (type == null)
+                {
+                    Log.Warning($"MPCompat :: Character Editor: could not find type {typeName}");
+                    continue;
+                }
+                foreach (var name in methods)
+                {
+                    var found = AccessTools.GetDeclaredMethods(type).Where(m => m.Name == name && !m.IsAbstract).ToList();
+                    if (found.Count == 0)
+                        Log.Warning($"MPCompat :: Character Editor: could not find {typeName}.{name}");
+                    foreach (var method in found)
+                        harmony.Patch(method, prefix: refusePrefix);
+                }
+            }
+
+            harmony.Patch(AccessTools.DeclaredMethod("CharacterEditor.WindowTool:Open"),
+                prefix: new HarmonyMethod(typeof(CharacterEditor), nameof(PreWindowOpen)));
+
+            // Relations always touch the other pawn too: refused from the interface while the editor is open.
+            var refuseRelation = new HarmonyMethod(typeof(CharacterEditor), nameof(RefuseRelationInEditor));
+            foreach (var method in AccessTools.GetDeclaredMethods(typeof(Pawn_RelationsTracker))
+                         .Where(m => m.Name is "AddDirectRelation" or "RemoveDirectRelation" or "TryRemoveDirectRelation"))
+                harmony.Patch(method, prefix: refuseRelation);
+
+            // The clone reaching game-wide state.
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Pawn), nameof(Pawn.Kill)),
+                prefix: new HarmonyMethod(typeof(CharacterEditor), nameof(PreCloneKill)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Pawn), nameof(Pawn.SetFaction)),
+                prefix: new HarmonyMethod(typeof(CharacterEditor), nameof(PreCloneSetFaction)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Pawn_IdeoTracker), nameof(Pawn_IdeoTracker.SetIdeo)),
+                prefix: new HarmonyMethod(typeof(CharacterEditor), nameof(PreCloneSetIdeo)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Pawn_HealthTracker), "MakeDowned"),
+                prefix: new HarmonyMethod(typeof(CharacterEditor), nameof(PreCloneMakeDowned)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Pawn_HealthTracker), "MakeUndowned"),
+                prefix: new HarmonyMethod(typeof(CharacterEditor), nameof(PreCloneMakeUndowned)));
+
+            // Multiplayer registers container items by thing id when added / removed; for the clone's
+            // containers those ids are the real pawn's things.
+            var repair = new HarmonyMethod(typeof(CharacterEditor), nameof(PostCloneContainerChanged)) { priority = Priority.Last };
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(ThingOwner), "NotifyAdded"), postfix: repair);
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(ThingOwner), "NotifyRemoved"), postfix: repair);
+        }
+
+        #region Messages and refusals
+
+        private static void Message(string text)
+        {
+            if (text == lastMessage && UnityEngine.Time.realtimeSinceStartup - lastMessageTime < 5f)
+                return;
+            lastMessage = text;
+            lastMessageTime = UnityEngine.Time.realtimeSinceStartup;
+            Messages.Message("Character Editor (multiplayer): " + text, MessageTypeDefOf.RejectInput, false);
+        }
+
+        private static bool RefuseInInterface(MethodBase __originalMethod)
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface)
+                return true;
+            Message($"{__originalMethod.Name} is not available in multiplayer.");
+            return false;
+        }
+
+        private static bool RefuseRelationInEditor(MethodBase __originalMethod)
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface || !ready || CurrentEditorPawn() == null)
+                return true;
+            Message("relations cannot be edited in multiplayer.");
+            return false;
+        }
+
+        private static readonly HashSet<string> RefusedWindows = new()
+        {
+            "CharacterEditor.DialogCapsuleUI", "CharacterEditor.DialogChangeRace", "CharacterEditor.DialogChangeMutant",
+            "RimWorld.Dialog_ConfigureIdeo",
+        };
+
+        private static bool PreWindowOpen(Window w)
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface || w == null || !RefusedWindows.Contains(w.GetType().FullName))
+                return true;
+            Message($"{w.GetType().Name} is not available in multiplayer.");
+            return false;
+        }
+
+        private static bool PreStartEditor() => !MP.IsInMultiplayer || MP.InInterface;
+
+        #endregion
+
+        #region Clone hooks
+
+        internal static bool IsClone(Pawn pawn) => pawn != null && clones.ContainsKey(pawn);
+
+        private static bool PreCloneKill(Pawn __instance)
+        {
+            if (!IsClone(__instance))
+                return true;
+            Message("killing a pawn is not available in multiplayer.");
+            return false;
+        }
+
+        private static bool PreCloneSetFaction(Pawn __instance, Faction newFaction)
+        {
+            if (!IsClone(__instance))
+                return true;
+            __instance.SetFactionDirect(newFaction);
+            return false;
+        }
+
+        private static bool PreCloneSetIdeo(Pawn_IdeoTracker __instance, Pawn ___pawn, Ideo ideo)
+        {
+            if (!IsClone(___pawn))
+                return true;
+            ideoField(__instance) = ideo;
+            return false;
+        }
+
+        private static bool PreCloneMakeDowned(Pawn_HealthTracker __instance, Pawn ___pawn)
+        {
+            if (!IsClone(___pawn))
+                return true;
+            healthStateField(__instance) = PawnHealthState.Down;
+            return false;
+        }
+
+        private static bool PreCloneMakeUndowned(Pawn_HealthTracker __instance, Pawn ___pawn)
+        {
+            if (!IsClone(___pawn))
+                return true;
+            healthStateField(__instance) = PawnHealthState.Mobile;
+            return false;
+        }
+
+        private static void PostCloneContainerChanged(ThingOwner __instance, Thing item)
+        {
+            if (clones.Count == 0 || item == null)
+                return;
+            var state = CloneStateOf(__instance);
+            if (state == null)
+                return;
+            RepairThingRegistration(item, state);
+        }
+
+        private static CloneState CloneStateOf(ThingOwner owner)
+        {
+            IThingHolder holder = owner.Owner;
+            for (var depth = 0; holder != null && depth < 16; depth++)
+            {
+                if (holder is Pawn pawn)
+                    return clones.TryGetValue(pawn, out var state) ? state : null;
+                holder = holder.ParentHolder;
+            }
+            return null;
+        }
+
+        // A clone thing shares its id with the real one: put the real thing back into Multiplayer's lookups.
+        private static void RepairThingRegistration(Thing cloneThing, CloneState state)
+        {
+            if (cloneThing.thingIDNumber < 0)
+                return;
+            var thingsById = thingsByIdProperty.GetValue(null);
+            var dict = SharedCrossRefsDict();
+            var key = cloneThing.GetUniqueLoadID();
+            if (state.realThings.TryGetValue(cloneThing.thingIDNumber, out var real))
+            {
+                thingsByIdRegister(thingsById, real);
+                if (dict != null)
+                    dict[key] = real;
+            }
+            else
+            {
+                if (thingsByIdGetValueSafe(thingsById, cloneThing.thingIDNumber) == cloneThing)
+                    thingsByIdUnregister(thingsById, cloneThing);
+                if (dict != null && dict.TryGetValue(key, out var registered) && registered == cloneThing)
+                    dict.Remove(key);
+            }
+        }
+
+        #endregion
+
+        #region Editor pawn: clone on select, commit on leave
+
+        private static Pawn CurrentEditorPawn()
+        {
+            var api = apiGetter(null);
+            if (api == null)
+                return null;
+            var data = ceditorDataField(api);
+            return data == null ? null : modDataPawnField(data);
+        }
+
+        private static bool PreSetPawn(ref Pawn value, out bool __state)
+        {
+            __state = false;
+            if (!MP.IsInMultiplayer || !MP.InInterface)
+                return true;
+
+            if (!ready)
+            {
+                if (value != null)
+                    Message("the editor could not be set up for multiplayer (see log).");
+                value = null;
+                return true;
+            }
+
+            if (value != null && clones.ContainsKey(value))
+                return true;
+
+            var current = CurrentEditorPawn();
+            if (current != null && value != null && clones.TryGetValue(current, out var currentState) && currentState.real == value)
+                return false; // already editing this pawn (e.g. re-selected from the map selector)
+
+            if (current != null && clones.ContainsKey(current))
+                Commit(current);
+
+            if (value == null)
+                return true;
+
+            if (value.Dead || value.Destroyed)
+            {
+                Message($"{value.LabelShortCap}: dead pawns cannot be edited in multiplayer.");
+                value = null;
+                return true;
+            }
+
+            Pawn clone = null;
+            try
+            {
+                clone = MakeClone(value);
+            }
+            catch (Exception e)
+            {
+                Log.Error($"MPCompat :: Character Editor: could not clone {value} for editing: {e}");
+            }
+            if (clone == null)
+            {
+                Message($"{value.LabelShortCap} cannot be edited in multiplayer (see log).");
+                value = null;
+                return true;
+            }
+
+            value = clone;
+            __state = true;
+            return true;
+        }
+
+        private static void PostSetPawn(Pawn value, bool __state)
+        {
+            // Keep the real pawn selected on the map (the setter selected the unspawned clone, i.e. nothing).
+            if (__state && value != null && clones.TryGetValue(value, out var state) && state.real.Spawned && Find.Selector != null)
+            {
+                Find.Selector.ClearSelection();
+                Find.Selector.Select(state.real, false, false);
+            }
+        }
+
+        private static Pawn MakeClone(Pawn real)
+        {
+            // Pawn.ExposeData clears a stale deadlife dust faction while saving: keep the real pawn as it was.
+            var dustFaction = deadlifeDustFactionField(real);
+            var dustTick = deadlifeDustFactionTickField(real);
+            byte[] data;
+            try
+            {
+                data = WriteExposable(real);
+            }
+            finally
+            {
+                deadlifeDustFactionField(real) = dustFaction;
+                deadlifeDustFactionTickField(real) = dustTick;
+            }
+
+            var doc = (XmlDocument)loadDocumentMethod.Invoke(null, new object[] { data });
+            var pawnNode = doc.DocumentElement?.FirstChild;
+            if (pawnNode == null)
+                return null;
+            foreach (var name in StripFromClone)
+            {
+                var node = pawnNode[name];
+                if (node != null)
+                    pawnNode.RemoveChild(node);
+            }
+            var stripped = (byte[])xmlToByteArrayMethod.Invoke(null, new object[] { doc.DocumentElement, null, false });
+
+            var realThings = new Dictionary<int, Thing>();
+            foreach (var thing in AllThings(real))
+                if (thing.thingIDNumber >= 0)
+                    realThings[thing.thingIDNumber] = thing;
+
+            var state = new CloneState { real = real, realThings = realThings };
+            Pawn clone;
+            try
+            {
+                clone = ReadExposable<Pawn>(stripped);
+            }
+            finally
+            {
+                // Loading the clone's containers registered its things under the real things' ids.
+                var thingsById = thingsByIdProperty.GetValue(null);
+                var dict = SharedCrossRefsDict();
+                foreach (var thing in realThings.Values)
+                {
+                    thingsByIdRegister(thingsById, thing);
+                    if (dict != null)
+                        dict[thing.GetUniqueLoadID()] = thing;
+                }
+            }
+            if (clone == null)
+                return null;
+
+            PawnComponentsUtility.CreateInitialComponents(clone);
+            clones[clone] = state;
+
+            state.baseline = SerializeTrackers(clone);
+            state.name = clone.Name == null ? null : WriteExposable(clone.Name);
+            state.gender = clone.gender;
+            state.faction = clone.Faction;
+            state.ideo = clone.ideo?.Ideo;
+            return clone;
+        }
+
+        private static void Commit(Pawn clone)
+        {
+            if (!clones.TryGetValue(clone, out var state))
+                return;
+            clones.Remove(clone);
+
+            try
+            {
+                var edit = new CharacterEditorPawnEdit();
+                var changed = false;
+                var current = SerializeTrackers(clone);
+                foreach (var field in TrackerFields)
+                {
+                    current.TryGetValue(field, out var now);
+                    state.baseline.TryGetValue(field, out var before);
+                    if (now == null || (before != null && now.SequenceEqual(before)))
+                        continue;
+                    edit.trackers[field] = (IExposable)AccessTools.Field(typeof(Pawn), field).GetValue(clone);
+                    changed = true;
+                }
+
+                var name = clone.Name == null ? null : WriteExposable(clone.Name);
+                if (name != null && (state.name == null || !name.SequenceEqual(state.name)))
+                {
+                    edit.name = clone.Name;
+                    changed = true;
+                }
+                if (clone.gender != state.gender)
+                {
+                    edit.gender = (int)clone.gender;
+                    changed = true;
+                }
+                if (clone.Faction != state.faction)
+                {
+                    edit.factionChanged = true;
+                    edit.faction = clone.Faction;
+                    changed = true;
+                }
+                if (clone.ideo != null && clone.ideo.Ideo != state.ideo)
+                {
+                    edit.ideoChanged = true;
+                    edit.ideo = clone.ideo.Ideo;
+                    changed = true;
+                }
+
+                if (!changed)
+                    return;
+
+                var bytes = Gzip(WriteExposable(edit));
+                ApplyEdit(state.real, bytes);
+            }
+            catch (Exception e)
+            {
+                Log.Error($"MPCompat :: Character Editor: could not send the edit of {state.real}: {e}");
+            }
+        }
+
+        private static Dictionary<string, byte[]> SerializeTrackers(Pawn pawn)
+        {
+            var result = new Dictionary<string, byte[]>();
+            foreach (var field in TrackerFields)
+            {
+                if (AccessTools.Field(typeof(Pawn), field).GetValue(pawn) is IExposable tracker)
+                    result[field] = WriteExposable(tracker);
+            }
+            return result;
+        }
+
+        #endregion
+
+        #region Synced apply
+
+        // Synced. Runs on every peer, the sender included, from the same bytes.
+        private static void ApplyEdit(Pawn target, byte[] payload)
+        {
+            if (target == null || target.Destroyed || target.Dead || payload == null)
+            {
+                Log.Warning($"MPCompat :: Character Editor: edit of {target} dropped (pawn gone or dead).");
+                return;
+            }
+
+            var xml = Gunzip(payload);
+            var present = PresentTrackers(xml);
+
+            // Objects of the trackers being replaced leave the shared registries before loading, so references
+            // inside the payload resolve to the new copies instead of the old objects.
+            var oldReferenceables = new List<ILoadReferenceable>();
+            foreach (var field in present)
+                if (AccessTools.Field(typeof(Pawn), field).GetValue(target) is { } oldTracker)
+                    CollectReferenceables(oldTracker, oldReferenceables);
+            var dict = SharedCrossRefsDict();
+            var thingsById = thingsByIdProperty.GetValue(null);
+            foreach (var obj in oldReferenceables)
+            {
+                var key = obj.GetUniqueLoadID();
+                if (dict != null && dict.TryGetValue(key, out var registered) && registered == obj)
+                    dict.Remove(key);
+                if (obj is Thing thing && thingsByIdGetValueSafe(thingsById, thing.thingIDNumber) == thing)
+                    thingsByIdUnregister(thingsById, thing);
+            }
+
+            CharacterEditorPawnEdit edit;
+            try
+            {
+                CharacterEditorPawnEdit.loadTarget = target;
+                edit = ReadExposable<CharacterEditorPawnEdit>(xml);
+            }
+            finally
+            {
+                CharacterEditorPawnEdit.loadTarget = null;
+            }
+            if (edit == null)
+            {
+                Log.Error($"MPCompat :: Character Editor: could not load the edit of {target}.");
+                foreach (var obj in oldReferenceables)
+                {
+                    if (dict != null)
+                        dict[obj.GetUniqueLoadID()] = obj;
+                    if (obj is Thing thing)
+                        thingsByIdRegister(thingsById, thing);
+                }
+                return;
+            }
+
+            var oldHealthState = target.health?.State ?? PawnHealthState.Mobile;
+            var oldApparel = target.apparel?.WornApparel?.ToList();
+
+            foreach (var pair in edit.trackers)
+            {
+                if (pair.Value == null)
+                    continue;
+                AccessTools.Field(typeof(Pawn), pair.Key).SetValue(target, pair.Value);
+            }
+
+            // New objects made in the editor carry interface (negative) ids: real ids now, in payload order.
+            var newReferenceables = new List<ILoadReferenceable>();
+            foreach (var pair in edit.trackers)
+                if (pair.Value != null)
+                    CollectReferenceables(pair.Value, newReferenceables);
+            foreach (var obj in newReferenceables)
+                AssignRealId(obj);
+            foreach (var obj in newReferenceables)
+            {
+                if (dict != null)
+                    dict[obj.GetUniqueLoadID()] = obj;
+                if (obj is Thing thing && thing.def.HasThingIDNumber && thing.thingIDNumber >= 0)
+                    thingsByIdRegister(thingsById, thing);
+            }
+
+            if (edit.name != null)
+                target.Name = edit.name;
+            if (edit.gender >= 0)
+                target.gender = (Gender)edit.gender;
+
+            // Forced apparel points at the old apparel objects: follow them by id.
+            if (edit.trackers.ContainsKey("apparel") && target.outfits?.forcedHandler != null && oldApparel != null)
+            {
+                var forced = forcedApsField(target.outfits.forcedHandler);
+                var forcedIds = new HashSet<int>(forced.Select(a => a.thingIDNumber));
+                forced.Clear();
+                foreach (var apparel in target.apparel.WornApparel)
+                    if (forcedIds.Contains(apparel.thingIDNumber))
+                        forced.Add(apparel);
+            }
+
+            if (edit.trackers.TryGetValue("health", out var health) && health is Pawn_HealthTracker newHealth)
+                healthStateField(newHealth) = oldHealthState;
+
+            if (edit.factionChanged && target.Faction != edit.faction)
+                target.SetFaction(edit.faction);
+            if (edit.ideoChanged && target.ideo != null && edit.ideo != null && target.ideo.Ideo != edit.ideo)
+                target.ideo.SetIdeo(edit.ideo);
+
+            Notify(target, edit);
+        }
+
+        private static void Notify(Pawn target, CharacterEditorPawnEdit edit)
+        {
+            void Try(Action action)
+            {
+                try { action(); }
+                catch (Exception e) { Log.Warning($"MPCompat :: Character Editor: after applying the edit of {target}: {e}"); }
+            }
+
+            var touchesGear = edit.trackers.ContainsKey("apparel") || edit.trackers.ContainsKey("equipment") ||
+                              edit.trackers.ContainsKey("inventory") || edit.trackers.ContainsKey("health");
+            if (touchesGear && target.Spawned && target.jobs != null)
+                Try(() => target.jobs.StopAll());
+            if (touchesGear)
+                Try(() => target.meleeVerbs?.Notify_PawnDespawned());
+            Try(() => target.health?.hediffSet?.DirtyCache());
+            Try(() => target.health?.capacities?.Notify_CapacityLevelsDirty());
+            Try(() => target.health?.summaryHealth?.Notify_HealthChanged());
+            Try(() => target.skills?.Notify_SkillDisablesChanged());
+            Try(() => target.Notify_DisabledWorkTypesChanged());
+            Try(() => target.needs?.AddOrRemoveNeedsAsAppropriate());
+            Try(() => target.apparel?.Notify_ApparelChanged());
+            Try(() => target.health?.CheckForStateChange(null, null));
+            Try(() => target.Drawer?.renderer?.SetAllGraphicsDirty());
+            Try(() => PortraitsCache.SetDirty(target));
+        }
+
+        private static List<string> PresentTrackers(byte[] xml)
+        {
+            var result = new List<string>();
+            var doc = (XmlDocument)loadDocumentMethod.Invoke(null, new object[] { xml });
+            var holder = doc.DocumentElement?.FirstChild;
+            if (holder == null)
+                return result;
+            foreach (var field in TrackerFields)
+            {
+                var node = holder[field];
+                if (node != null && node.Attributes?["IsNull"] == null)
+                    result.Add(field);
+            }
+            return result;
+        }
+
+        // Things (recursively through the tracker's containers), hediffs, genes, abilities and surgery bills.
+        private static void CollectReferenceables(object tracker, List<ILoadReferenceable> into)
+        {
+            if (tracker is IThingHolder holder)
+            {
+                var things = new List<Thing>();
+                ThingOwnerUtility.GetAllThingsRecursively(holder, things, true);
+                into.AddRange(things.Where(t => t.def.HasThingIDNumber));
+            }
+            switch (tracker)
+            {
+                case Pawn_HealthTracker health:
+                    if (health.hediffSet?.hediffs != null)
+                        into.AddRange(health.hediffSet.hediffs);
+                    if (health.surgeryBills?.Bills != null)
+                        into.AddRange(health.surgeryBills.Bills);
+                    break;
+                case Pawn_GeneTracker genes:
+                    if (genes.GenesListForReading != null)
+                        into.AddRange(genes.GenesListForReading);
+                    break;
+                case Pawn_AbilityTracker abilities:
+                    if (abilities.abilities != null)
+                        into.AddRange(abilities.abilities);
+                    break;
+            }
+        }
+
+        private static void AssignRealId(ILoadReferenceable obj)
+        {
+            switch (obj)
+            {
+                case Thing thing when thing.thingIDNumber < 0:
+                    thing.thingIDNumber = -1;
+                    ThingIDMaker.GiveIDTo(thing);
+                    break;
+                case Hediff hediff when hediff.loadID < 0:
+                    hediff.loadID = Find.UniqueIDsManager.GetNextHediffID();
+                    break;
+                case Gene gene when gene.loadID < 0:
+                    gene.loadID = Find.UniqueIDsManager.GetNextGeneID();
+                    break;
+                case Ability ability when ability.Id < 0:
+                    ability.Id = Find.UniqueIDsManager.GetNextAbilityID();
+                    break;
+                case Bill bill when billLoadIdField(bill) < 0:
+                    billLoadIdField(bill) = Find.UniqueIDsManager.GetNextBillID();
+                    break;
+            }
+        }
+
+        #endregion
+
+        #region Helpers
+
+        private static IEnumerable<Thing> AllThings(Pawn pawn)
+        {
+            var things = new List<Thing>();
+            ThingOwnerUtility.GetAllThingsRecursively(pawn, things, true);
+            return things.Where(t => t.def.HasThingIDNumber);
+        }
+
+        private static Dictionary<string, ILoadReferenceable> SharedCrossRefsDict() =>
+            sharedCrossRefsProperty.GetValue(null) is LoadedObjectDirectory dir ? allObjectsByLoadID(dir) : null;
+
+        private static byte[] WriteExposable(IExposable obj) =>
+            (byte[])writeExposableMethod.Invoke(null, new object[] { obj, "root", false, null });
+
+        private static T ReadExposable<T>(byte[] data) where T : IExposable =>
+            (T)readExposableMethod.MakeGenericMethod(typeof(T)).Invoke(null, new object[] { data, null });
+
+        private static byte[] Gzip(byte[] data)
+        {
+            using var output = new MemoryStream();
+            using (var gzip = new GZipStream(output, CompressionMode.Compress))
+                gzip.Write(data, 0, data.Length);
+            return output.ToArray();
+        }
+
+        private static byte[] Gunzip(byte[] data)
+        {
+            using var input = new GZipStream(new MemoryStream(data), CompressionMode.Decompress);
+            using var output = new MemoryStream();
+            input.CopyTo(output);
+            return output.ToArray();
+        }
+
+        #endregion
+    }
+
+    // The payload of one Character Editor edit: the changed pawn trackers plus name, gender, faction and
+    // ideoligion. Trackers load with the edited pawn as constructor argument (loadTarget).
+    public class CharacterEditorPawnEdit : IExposable
+    {
+        internal static Pawn loadTarget;
+
+        public Dictionary<string, IExposable> trackers = new();
+        public Name name;
+        public int gender = -1;
+        public bool factionChanged;
+        public Faction faction;
+        public bool ideoChanged;
+        public Ideo ideo;
+
+        public void ExposeData()
+        {
+            foreach (var field in CharacterEditor.TrackerFields)
+            {
+                if (Scribe.mode == LoadSaveMode.Saving)
+                {
+                    if (!trackers.TryGetValue(field, out var tracker) || tracker == null)
+                        continue;
+                    Scribe_Deep.Look(ref tracker, field);
+                }
+                else
+                {
+                    trackers.TryGetValue(field, out var tracker);
+                    Scribe_Deep.Look(ref tracker, field, loadTarget);
+                    if (tracker != null)
+                        trackers[field] = tracker;
+                }
+            }
+            Scribe_Deep.Look(ref name, "name");
+            Scribe_Values.Look(ref gender, "gender", -1);
+            Scribe_Values.Look(ref factionChanged, "factionChanged");
+            Scribe_References.Look(ref faction, "faction");
+            Scribe_Values.Look(ref ideoChanged, "ideoChanged");
+            Scribe_References.Look(ref ideo, "ideo");
+        }
+    }
+}
