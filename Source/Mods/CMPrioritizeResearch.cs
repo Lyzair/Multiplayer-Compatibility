@@ -1,5 +1,6 @@
 using HarmonyLib;
 using Multiplayer.API;
+using RimWorld;
 using Verse;
 
 namespace Multiplayer.Compat
@@ -43,6 +44,45 @@ namespace Multiplayer.Compat
             }
 
             MpCompat.RegisterLambdaDelegate(type, "Postfix", 0);
+
+            // The "Prioritize Research" float-menu option (Patch_Research_GetSingleOption_Prefix) goes
+            // through the synced TryTakeOrderedJobPrioritizedWork, but then calls
+            // ResearchJobEnforcer.SetTarget on the clicking peer only. The enforcer's MapComponentTick
+            // re-issues the Research job whenever the pawn is on another job, so only that peer does,
+            // and its job state diverges. Route SetTarget through a synced wrapper when called from the UI.
+            enforcerType = AccessTools.TypeByName("Global+ResearchJobEnforcer");
+            var setTarget = AccessTools.DeclaredMethod(enforcerType, "SetTarget");
+            if (setTarget == null)
+            {
+                Log.Warning("MPCompat :: CMPrioritizeResearch - could not find ResearchJobEnforcer.SetTarget");
+                return;
+            }
+
+            MP.RegisterSyncMethod(typeof(CMPrioritizeResearch), nameof(SetTargetSynced));
+            MpCompat.harmony.Patch(setTarget, prefix: new HarmonyMethod(typeof(CMPrioritizeResearch), nameof(PreSetTarget)));
+        }
+
+        private static System.Type enforcerType;
+
+        private static bool PreSetTarget(Pawn p, Building b)
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface)
+                return true;
+
+            SetTargetSynced(p, b);
+            return false;
+        }
+
+        private static void SetTargetSynced(Pawn pawn, Building bench)
+        {
+            if (pawn?.Map == null)
+                return;
+
+            var enforcer = pawn.Map.components.Find(c => enforcerType.IsInstanceOfType(c));
+            if (enforcer == null)
+                return;
+
+            AccessTools.DeclaredMethod(enforcerType, "SetTarget").Invoke(enforcer, [pawn, bench]);
         }
     }
 }
