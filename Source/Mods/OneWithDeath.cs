@@ -436,6 +436,13 @@ namespace Multiplayer.Compat
                 .Do(m => m.SetDebugOnly());
             MpCompat.RegisterLambdaMethod("OneWithDeath.Building_AbductorCore", nameof(Thing.GetFloatMenuOptions), 0, 1);
             MpCompat.RegisterLambdaMethod("OneWithDeath.Building_AbductorOutput", nameof(Thing.GetFloatMenuOptions), 0);
+            // Building_SoulBinder.GetGizmos: Unbind (5, this only), Recreate Body (6) and Skip Undead (7)
+            // capture the looked-up existingPawn. 0/1 (channel energy) end in the synced TryTakeOrderedJob,
+            // 3 only opens Dialog_BindSoulSelection (its pick is a job), 8 is the dev fill.
+            MpCompat.RegisterLambdaMethod("OneWithDeath.Building_SoulBinder", nameof(Thing.GetGizmos), 5);
+            MpCompat.RegisterLambdaDelegate("OneWithDeath.Building_SoulBinder", nameof(Thing.GetGizmos), 6, 7);
+            MpCompat.RegisterLambdaMethod("OneWithDeath.Building_SoulBinder", nameof(Thing.GetGizmos), 8)
+                .Do(m => m.SetDebugOnly());
 
             MP.RegisterSyncMethod(AccessTools.DeclaredMethod("OneWithDeath.Comp_NecroticOrbInterceptor:AdjustSize"));
             MP.RegisterSyncMethod(AccessTools.DeclaredMethod("OneWithDeath.Building_ControlServitor:EjectContents"));
