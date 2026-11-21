@@ -72,7 +72,7 @@ namespace Multiplayer.Compat
             public Dictionary<int, Thing> realThings;
         }
 
-        private static readonly Dictionary<Pawn, CloneState> clones = new();
+        private static readonly Dictionary<Pawn, CloneState> clones = new(ReferenceEqualityComparer.Instance);
 
         // Synced state (changed only by BeginEdit / ApplyEdit / ReleaseOwner): pawn id -> (pawn, editing player).
         private static readonly Dictionary<int, (Pawn pawn, string owner)> editLocks = new();
@@ -251,6 +251,16 @@ namespace Multiplayer.Compat
                 {
                     "AAddIndirectRelation", "AAddRelation", "AChangeInspiration", "AChangeMentalState",
                 }),
+                // Def editing: ThingDef / GeneDef / verb / projectile / stat parameters are game-wide and would change on one peer only.
+                ("CharacterEditor.ThingTool", new[] { "UpdateStat" }),
+                ("CharacterEditor.WeaponTool", new[] { "SetTargetParams" }),
+                ("CharacterEditor.DefTool", new[] { "SetStatModifier" }),
+                ("CharacterEditor.PresetObject", new[] { "ResetToDefault", "ResetAllToDefaults", "SaveModification" }),
+                ("CharacterEditor.PresetGene", new[] { "ResetToDefault", "ResetAllToDefaults", "SaveModification" }),
+                ("CharacterEditor.DialogObjects", new[] { "DrawParameter", "AReset", "AResetAll", "ASave" }),
+                ("CharacterEditor.DialogGenery", new[] { "DrawParameter", "AReset", "AResetAll", "ASave" }),
+                // Custom xenotypes live in the game-wide CustomXenotypeDatabase (per peer).
+                ("CharacterEditor.DialogXenoType", new[] { "AcceptInner" }),
             };
             var refusePrefix = new HarmonyMethod(typeof(CharacterEditor), nameof(RefuseInInterface));
             foreach (var (typeName, methods) in refused)
@@ -270,6 +280,19 @@ namespace Multiplayer.Compat
                         harmony.Patch(method, prefix: refusePrefix);
                 }
             }
+
+            // SetPawnXenotype(CustomXenotype, bool) adds the xenotype to CustomXenotypeDatabase; the XenotypeDef overload stays.
+            var customXenotypeSetter = AccessTools.Method("CharacterEditor.GeneTool:SetPawnXenotype", new[] { typeof(Pawn), typeof(CustomXenotype), typeof(bool) });
+            if (customXenotypeSetter != null)
+                harmony.Patch(customXenotypeSetter, prefix: refusePrefix);
+            else
+                Log.Warning("MPCompat :: Character Editor: could not find GeneTool.SetPawnXenotype(CustomXenotype)");
+
+            // Settings toggled mid-session add / remove defs (body size genes, Zombrella buildings) on the toggling peer only;
+            // loads pass updateKeyCode = true and run on every peer.
+            var onSettingsChanged = AccessTools.Method(AccessTools.Inner(ceditorType, "ModData"), "OnSettingsChanged");
+            if (onSettingsChanged != null)
+                harmony.Patch(onSettingsChanged, prefix: new HarmonyMethod(typeof(CharacterEditor), nameof(PreSettingsChanged)));
 
             harmony.Patch(AccessTools.DeclaredMethod("CharacterEditor.WindowTool:Open"),
                 prefix: new HarmonyMethod(typeof(CharacterEditor), nameof(PreWindowOpen)));
@@ -297,7 +320,96 @@ namespace Multiplayer.Compat
             var repair = new HarmonyMethod(typeof(CharacterEditor), nameof(PostCloneContainerChanged)) { priority = Priority.Last };
             harmony.Patch(AccessTools.DeclaredMethod(typeof(ThingOwner), "NotifyAdded"), postfix: repair);
             harmony.Patch(AccessTools.DeclaredMethod(typeof(ThingOwner), "NotifyRemoved"), postfix: repair);
+
+            PatchModCaches(harmony);
         }
+
+        #region Mod caches keyed by pawn identity
+
+        // Big and Small's HumanoidPawnScaler.Cache (ConcurrentDictionary<Pawn, BSCache>), its scribed-entry lookup by ThingID and
+        // Rimpsyche's PsycheCacheManager (by thingIDNumber) treat the editor copy and the real pawn as one pawn: the copy's lookups
+        // returned, rewrote (BSCache.pawn) or replaced the real pawn's entry on the editing peer only. The copy gets its own entries.
+        private static Type bsScalerType, bsCacheType, psycheCompType;
+        private static MethodInfo bsGetCache, bsRegenerate;
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Pawn, object> cloneBsCaches = new();
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Pawn, object> cloneBsGenerated = new();
+
+        private static void PatchModCaches(Harmony harmony)
+        {
+            try
+            {
+                bsScalerType = AccessTools.TypeByName("BigAndSmall.HumanoidPawnScaler");
+                bsCacheType = AccessTools.TypeByName("BigAndSmall.BSCache");
+                bsGetCache = AccessTools.Method(bsScalerType, "GetCache");
+                bsRegenerate = AccessTools.Method(bsCacheType, "RegenerateCache");
+                if (bsGetCache != null && bsRegenerate != null)
+                    harmony.Patch(bsGetCache, prefix: new HarmonyMethod(typeof(CharacterEditor), nameof(PreBsGetCache)));
+                else if (bsScalerType != null)
+                    Log.Warning("MPCompat :: Character Editor: could not find Big and Small's GetCache / RegenerateCache");
+
+                psycheCompType = AccessTools.TypeByName("Maux36.RimPsyche.CompPsyche");
+                var psycheManager = AccessTools.TypeByName("Maux36.RimPsyche.PsycheCacheManager");
+                if (psycheManager != null && psycheCompType != null)
+                {
+                    harmony.Patch(AccessTools.Method(psycheManager, "GetCompPsycheCached"),
+                        prefix: new HarmonyMethod(typeof(CharacterEditor), nameof(PrePsycheGet)));
+                    harmony.Patch(AccessTools.Method(psycheManager, "ClearCacheForPawn"),
+                        prefix: new HarmonyMethod(typeof(CharacterEditor), nameof(PrePsycheClear)));
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"MPCompat :: Character Editor: could not patch the pawn caches of Big and Small / Rimpsyche: {e}");
+            }
+        }
+
+        private static bool PreBsGetCache(Pawn pawn, bool forceRefresh, bool canRegenerate, ref object __result)
+        {
+            if (!IsClone(pawn))
+                return true;
+            if (!cloneBsCaches.TryGetValue(pawn, out var cache))
+            {
+                cache = Activator.CreateInstance(bsCacheType, pawn);
+                cloneBsCaches.Add(pawn, cache);
+            }
+            if ((canRegenerate || forceRefresh) && (forceRefresh || !cloneBsGenerated.TryGetValue(pawn, out _)))
+            {
+                cloneBsGenerated.Remove(pawn);
+                cloneBsGenerated.Add(pawn, cache);
+                Rand.PushState(pawn.thingIDNumber);
+                try { bsRegenerate.Invoke(cache, null); }
+                catch (Exception e) { Log.Warning($"MPCompat :: Character Editor: Big and Small cache of the copy of {pawn}: {e.InnerException ?? e}"); }
+                finally { Rand.PopState(); }
+            }
+            __result = cache;
+            return false;
+        }
+
+        private static bool PrePsycheGet(Pawn pawn, ref object __result)
+        {
+            if (!IsClone(pawn))
+                return true;
+            __result = pawn.AllComps.FirstOrDefault(c => psycheCompType.IsInstanceOfType(c));
+            return false;
+        }
+
+        private static bool PrePsycheClear(Pawn pawn) => !IsClone(pawn);
+
+        // The edit changed the real pawn on every peer: bring its cache entries up to date from the post-apply state
+        // (graphics paths are drawn from Rand: seeded push, the world stream is not advanced).
+        private static void RefreshModCaches(Pawn real)
+        {
+            if (bsGetCache != null && bsScalerType != null)
+            {
+                Rand.PushState(real.thingIDNumber);
+                try { bsGetCache.Invoke(null, new object[] { real, true, true, -1, false }); }
+                finally { Rand.PopState(); }
+            }
+            if (psycheCompType != null)
+                AccessTools.Method("Maux36.RimPsyche.PsycheCacheManager:ClearCacheForPawn")?.Invoke(null, new object[] { real });
+        }
+
+        #endregion
 
         #region Sync suppression for the editor copy
 
@@ -373,6 +485,14 @@ namespace Multiplayer.Compat
             if (!MP.IsInMultiplayer || !MP.InInterface)
                 return true;
             Message($"{__originalMethod.Name} is not available in multiplayer.");
+            return false;
+        }
+
+        private static bool PreSettingsChanged(bool updateRenderOnly, bool updateKeyCode)
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface || updateRenderOnly || updateKeyCode)
+                return true;
+            Message("this setting changes game definitions and applies after the next load in multiplayer.");
             return false;
         }
 
@@ -522,7 +642,7 @@ namespace Multiplayer.Compat
                 return true;
 
             var current = CurrentEditorPawn();
-            if (current != null && value != null && clones.TryGetValue(current, out var currentState) && currentState.real == value)
+            if (current != null && value != null && clones.TryGetValue(current, out var currentState) && ReferenceEquals(currentState.real, value))
                 return false; // already editing this pawn (e.g. re-selected from the map selector)
 
             if (current != null && clones.ContainsKey(current))
@@ -1084,6 +1204,7 @@ namespace Multiplayer.Compat
             Try(() => target.health?.CheckForStateChange(null, null));
             Try(() => target.Drawer?.renderer?.SetAllGraphicsDirty());
             Try(() => PortraitsCache.SetDirty(target));
+            Try(() => RefreshModCaches(target));
         }
 
         private static List<string> PresentTrackers(byte[] xml)
