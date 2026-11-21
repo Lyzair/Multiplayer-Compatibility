@@ -40,6 +40,10 @@ namespace Multiplayer.Compat
                 removePlumbingRemovalModeField = AccessTools.FieldRefAccess<ThingDef>(type, "RemovalMode");
                 MP.RegisterSyncWorker<Designator>(SyncRemovePlumbingDesignator, type, shouldConstruct: true);
             }
+
+            // "Allow auto refuel" toggle: allowAutoRefuel is read by WorkGiver_RefillWater (job choice).
+            MpCompat.RegisterLambdaMethod("DubsBadHygiene.Building_washbucket", "GetGizmos", 1);
+            MpCompat.RegisterLambdaMethod("DubsBadHygiene.CompWaterFillable", "CompGetGizmosExtra", 1);
         }
 
         private static void SyncRemovePlumbingDesignator(SyncWorker sync, ref Designator designator)
