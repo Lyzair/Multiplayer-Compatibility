@@ -21,7 +21,7 @@ namespace Multiplayer.Compat
             // lambdas flip the saved allowedToSpring / collapseAdjacent on the clicking peer only, and the trap's
             // spring logic reads them. b__15_0 and _2 are the isActive getters.
             var type = AccessTools.TypeByName("Outland.Building_TrapRoofCollapse");
-            MpCompat.RegisterLambdaMethod(type, nameof(Thing.GetGizmos), MethodType.Enumerator, 1, 3);
+            MpCompat.RegisterLambdaMethod(type, "GetGizmos", 1, 3);
         }
     }
 }
