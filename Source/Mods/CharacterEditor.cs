@@ -166,6 +166,8 @@ namespace Multiplayer.Compat
                           "the editor is disabled in multiplayer.");
 
             var harmony = MpCompat.harmony;
+            harmony.Patch(AccessTools.Method(typeof(Log), nameof(Log.Warning), new[] { typeof(string) }),
+                prefix: new HarmonyMethod(typeof(CharacterEditor), nameof(PreLogWarning)));
             editorUIType = AccessTools.Inner(ceditorType, "EditorUI");
             // The window closed by any path (Close sets the pawn to null itself; WindowStack.TryRemove does not).
             harmony.Patch(AccessTools.DeclaredMethod(typeof(Window), nameof(Window.PostClose)),
@@ -513,6 +515,9 @@ namespace Multiplayer.Compat
             try
             {
                 clone = ReadExposable<Pawn>(stripped);
+                if (lastUnresolved.Count > 0)
+                    Log.Warning("MPCompat :: Character Editor: the editor copy of " + real + " has unresolved references:\n" +
+                                string.Join("\n", lastUnresolved));
             }
             finally
             {
@@ -576,23 +581,68 @@ namespace Multiplayer.Compat
                 {
                     edit.factionChanged = true;
                     edit.faction = clone.Faction;
+                    edit.factionLoadId = clone.Faction?.GetUniqueLoadID();
                     changed = true;
                 }
                 if (clone.ideo != null && clone.ideo.Ideo != state.ideo)
                 {
                     edit.ideoChanged = true;
                     edit.ideo = clone.ideo.Ideo;
+                    edit.ideoLoadId = clone.ideo.Ideo?.GetUniqueLoadID();
                     changed = true;
                 }
 
                 // Unchanged: still sent, without payload, to release the lock and the pause.
-                var bytes = changed ? Gzip(WriteExposable(edit)) : null;
+                byte[] bytes = null;
+                if (changed)
+                {
+                    var raw = WriteExposable(edit);
+                    // The payload must not turn a reference of the real pawn into null on the other peers: load it
+                    // here first (nothing applied) and refuse the edit when a reference does not resolve.
+                    var unresolved = DryRunUnresolved(state.real, raw);
+                    if (unresolved.Count > 0)
+                    {
+                        Log.Error($"MPCompat :: Character Editor: edit of {state.real} not synced, unresolved references:\n" +
+                                  string.Join("\n", unresolved));
+                        Message($"the edit of {state.real.LabelShortCap} could not be synced (see log) and was discarded.");
+                    }
+                    else
+                        bytes = Gzip(raw);
+                }
                 ApplyEdit(state.real.thingIDNumber, bytes);
             }
             catch (Exception e)
             {
                 Log.Error($"MPCompat :: Character Editor: could not send the edit of {state.real}: {e}");
                 ApplyEdit(state.real.thingIDNumber, null);
+            }
+        }
+
+        private static List<string> DryRunUnresolved(Pawn real, byte[] raw)
+        {
+            var realThings = AllThings(real).Where(t => t.thingIDNumber >= 0).ToList();
+            try
+            {
+                CharacterEditorPawnEdit.loadTarget = real;
+                ReadExposable<CharacterEditorPawnEdit>(raw);
+                return lastUnresolved;
+            }
+            catch (Exception e)
+            {
+                return new List<string> { "load failed: " + e.Message };
+            }
+            finally
+            {
+                CharacterEditorPawnEdit.loadTarget = null;
+                // The test load registered its container items under the real things' ids.
+                var thingsById = thingsByIdProperty.GetValue(null);
+                var dict = SharedCrossRefsDict();
+                foreach (var thing in realThings)
+                {
+                    thingsByIdRegister(thingsById, thing);
+                    if (dict != null)
+                        dict[thing.GetUniqueLoadID()] = thing;
+                }
             }
         }
 
@@ -751,6 +801,9 @@ namespace Multiplayer.Compat
             {
                 CharacterEditorPawnEdit.loadTarget = target;
                 edit = ReadExposable<CharacterEditorPawnEdit>(xml);
+                if (lastUnresolved.Count > 0)
+                    Log.Warning($"MPCompat :: Character Editor: applying the edit of {target}, unresolved references:\n" +
+                                string.Join("\n", lastUnresolved));
             }
             finally
             {
@@ -813,7 +866,8 @@ namespace Multiplayer.Compat
             if (edit.trackers.TryGetValue("health", out var health) && health is Pawn_HealthTracker newHealth)
                 healthStateField(newHealth) = oldHealthState;
 
-            if (edit.factionChanged && target.Faction != edit.faction)
+            // A reference that did not resolve stays as it was instead of becoming null.
+            if (edit.factionChanged && (edit.faction != null || edit.factionLoadId == null) && target.Faction != edit.faction)
                 target.SetFaction(edit.faction);
             if (edit.ideoChanged && target.ideo != null && edit.ideo != null && target.ideo.Ideo != edit.ideo)
                 target.ideo.SetIdeo(edit.ideo);
@@ -931,8 +985,74 @@ namespace Multiplayer.Compat
         private static byte[] WriteExposable(IExposable obj) =>
             (byte[])writeExposableMethod.Invoke(null, new object[] { obj, "root", false, null });
 
-        private static T ReadExposable<T>(byte[] data) where T : IExposable =>
-            (T)readExposableMethod.MakeGenericMethod(typeof(T)).Invoke(null, new object[] { data, null });
+        // Multiplayer's shared cross-ref table does not hold every live game object (live 0.8.33 on a joined client:
+        // Ideo_21, ApparelPolicy / DrugPolicy / FoodPolicy unresolved, Pawn_IdeoTracker PostLoadInit NRE). Each load
+        // registers the live ideoligions (and precepts), apparel / drug / food / reading policies, factions and pawns
+        // the table is missing, for the duration of the load only - the same set on every peer - and collects the
+        // references that still did not resolve.
+        private static List<string> unresolvedReferences;
+        private static List<string> lastUnresolved = new();
+
+        private static T ReadExposable<T>(byte[] data) where T : IExposable
+        {
+            var dict = SharedCrossRefsDict();
+            var added = new List<(string key, ILoadReferenceable obj)>();
+            void Add(ILoadReferenceable obj)
+            {
+                if (obj == null || dict == null)
+                    return;
+                string key;
+                try { key = obj.GetUniqueLoadID(); }
+                catch { return; }
+                if (key == null || dict.ContainsKey(key))
+                    return;
+                dict[key] = obj;
+                added.Add((key, obj));
+            }
+
+            if (Find.IdeoManager != null)
+                foreach (var ideo in Find.IdeoManager.IdeosListForReading)
+                {
+                    Add(ideo);
+                    foreach (var precept in ideo.PreceptsListForReading)
+                        Add(precept);
+                }
+            var game = Current.Game;
+            if (game != null)
+            {
+                foreach (var policy in game.outfitDatabase?.AllOutfits ?? Enumerable.Empty<ApparelPolicy>()) Add(policy);
+                foreach (var policy in game.drugPolicyDatabase?.AllPolicies ?? Enumerable.Empty<DrugPolicy>()) Add(policy);
+                foreach (var policy in game.foodRestrictionDatabase?.AllFoodRestrictions ?? Enumerable.Empty<FoodPolicy>()) Add(policy);
+                foreach (var policy in game.readingPolicyDatabase?.AllReadingPolicies ?? Enumerable.Empty<ReadingPolicy>()) Add(policy);
+            }
+            if (Find.FactionManager != null)
+                foreach (var faction in Find.FactionManager.AllFactions)
+                    Add(faction);
+            foreach (var pawn in PawnsFinder.All_AliveOrDead)
+                Add(pawn);
+
+            unresolvedReferences = new List<string>();
+            try
+            {
+                return (T)readExposableMethod.MakeGenericMethod(typeof(T)).Invoke(null, new object[] { data, null });
+            }
+            finally
+            {
+                lastUnresolved = unresolvedReferences;
+                unresolvedReferences = null;
+                if (dict != null)
+                    foreach (var (key, obj) in added)
+                        if (dict.TryGetValue(key, out var registered) && registered == obj)
+                            dict.Remove(key);
+            }
+        }
+
+        private static void PreLogWarning(string text)
+        {
+            if (unresolvedReferences != null && text != null && text.StartsWith("Could not resolve reference") &&
+                !text.Contains("by using thingIDNumber instead"))
+                unresolvedReferences.Add(text);
+        }
 
         private static byte[] Gzip(byte[] data)
         {
@@ -966,6 +1086,8 @@ namespace Multiplayer.Compat
         public Faction faction;
         public bool ideoChanged;
         public Ideo ideo;
+        public string factionLoadId;
+        public string ideoLoadId;
 
         public void ExposeData()
         {
@@ -991,6 +1113,8 @@ namespace Multiplayer.Compat
             Scribe_References.Look(ref faction, "faction");
             Scribe_Values.Look(ref ideoChanged, "ideoChanged");
             Scribe_References.Look(ref ideo, "ideo");
+            Scribe_Values.Look(ref factionLoadId, "factionLoadId");
+            Scribe_Values.Look(ref ideoLoadId, "ideoLoadId");
         }
     }
 }
