@@ -208,7 +208,7 @@ namespace Multiplayer.Compat
         private static AccessTools.FieldRef<object, bool> selectedForCaravanField;
         private static AccessTools.FieldRef<object, Pawn> reservedMountField;
         private static AccessTools.FieldRef<object, Pawn> reservedByField;
-        private static AccessTools.FieldRef<Transferable, int> transferableCountField;
+        private static AccessTools.FieldRef<TransferableOneWay, int> transferableCountField;
         private static AccessTools.FieldRef<object, Pawn> pickNoRiderAnimal;
         private static AccessTools.FieldRef<object, Pawn> pickRiderRider;
         private static AccessTools.FieldRef<object, object> pickRiderParent;
@@ -232,7 +232,7 @@ namespace Multiplayer.Compat
             selectedForCaravanField = AccessTools.FieldRefAccess<bool>(pawnDataType, "selectedForCaravan");
             reservedMountField = AccessTools.FieldRefAccess<Pawn>(pawnDataType, "_reservedMount");
             reservedByField = AccessTools.FieldRefAccess<Pawn>(pawnDataType, "_reservedBy");
-            transferableCountField = AccessTools.FieldRefAccess<Transferable, int>("countToTransfer");
+            transferableCountField = AccessTools.FieldRefAccess<TransferableOneWay, int>("countToTransfer");
 
             MpCompat.harmony.Patch(setSelected,
                 prefix: new HarmonyMethod(typeof(GiddyUp2MemeGoddessFork), nameof(PreSetSelectedForCaravan)));
