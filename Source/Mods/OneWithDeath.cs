@@ -436,6 +436,16 @@ namespace Multiplayer.Compat
                 .Do(m => m.SetDebugOnly());
             MpCompat.RegisterLambdaMethod("OneWithDeath.Building_AbductorCore", nameof(Thing.GetFloatMenuOptions), 0, 1);
             MpCompat.RegisterLambdaMethod("OneWithDeath.Building_AbductorOutput", nameof(Thing.GetFloatMenuOptions), 0);
+            // Building_DimensionalCore of an owned core (the ownerless one gets MapPortal's gizmos, BaseGizmosIfOwnerless):
+            // Collapse dimension (3), the Destroy dimension confirmation's action (7; 6 only opens the dialog), Open
+            // dimension (9: EnsureDimensionOpen creates/restores the pocket map), Auto-Siphon toggle (2), Remove Abductor
+            // (8) and the dev energy offsets (4, 5) ran on the clicking peer only; so did the "Collapse portal" float
+            // menu option (GetFloatMenuOptions 0: Destroy). Found when sync-lint stopped taking BaseGizmosIfOwnerless,
+            // an argument-decided skip, for a canceller of every GetGizmos call (lint-guard).
+            MpCompat.RegisterLambdaDelegate("OneWithDeath.Building_DimensionalCore", nameof(Thing.GetGizmos), 2, 3, 7, 8, 9);
+            MpCompat.RegisterLambdaDelegate("OneWithDeath.Building_DimensionalCore", nameof(Thing.GetGizmos), 4, 5)
+                .Do(m => m.SetDebugOnly());
+            MpCompat.RegisterLambdaMethod("OneWithDeath.Building_DimensionalCore", nameof(Thing.GetFloatMenuOptions), 0);
             // Building_SoulBinder.GetGizmos: Unbind (5, this only), Recreate Body (6) and Skip Undead (7)
             // capture the looked-up existingPawn. 0/1 (channel energy) end in the synced TryTakeOrderedJob,
             // 3 only opens Dialog_BindSoulSelection (its pick is a job), 8 is the dev fill.
