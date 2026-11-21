@@ -6,6 +6,7 @@ using System.Reflection;
 
 using HarmonyLib;
 using Multiplayer.API;
+using RimWorld;
 using Verse;
 
 namespace Multiplayer.Compat;
@@ -55,6 +56,7 @@ public class Rimesis
         SyncScoutRecruitment();
         SyncProtectionBreak();
         SkipLoadTimeBrightLordQueue();
+        KeepQuestNamesOnSettingsChange();
     }
 
     // RimesisWorldComponent.ExposeData's PostLoadInit queues a LongEventHandler.ExecuteWhenFinished
@@ -190,5 +192,44 @@ public class Rimesis
             var index = sync.Read<int>();
             record = records != null && index >= 0 && index < records.Count ? records[index] : null;
         }
+    }
+
+    // The settings window's WriteSettings calls RimesisTerminology.Apply, which (besides relabelling the defs, a
+    // per-peer cosmetic) renames every existing Bright Lord quest in the saved QuestManager on the peer that changed
+    // the setting - Quest.name is saved state, so the save then differs per peer. The other peers' quests are not
+    // renamed. In Multiplayer the saved names are left as they are.
+    private static void KeepQuestNamesOnSettingsChange()
+    {
+        var apply = AccessTools.DeclaredMethod("Rimesis.RimesisTerminology:Apply", Type.EmptyTypes);
+        if (apply == null)
+        {
+            Log.Warning("MPCompat :: Rimesis - could not find RimesisTerminology:Apply, a terminology setting change renames saved quests on one peer");
+            return;
+        }
+
+        MpCompat.harmony.Patch(apply,
+            prefix: new HarmonyMethod(typeof(Rimesis), nameof(PreApplyTerminology)),
+            finalizer: new HarmonyMethod(typeof(Rimesis), nameof(PostApplyTerminology)));
+    }
+
+    private static void PreApplyTerminology(out List<(Quest quest, string name)> __state)
+    {
+        __state = null;
+        if (!MP.IsInMultiplayer || Current.Game?.questManager == null)
+            return;
+
+        __state = Current.Game.questManager.QuestsListForReading
+            .Where(q => q?.root?.defName == "Rimesis_BrightLordSpiritQuest")
+            .Select(q => (q, q.name))
+            .ToList();
+    }
+
+    private static void PostApplyTerminology(List<(Quest quest, string name)> __state)
+    {
+        if (__state == null)
+            return;
+
+        foreach (var (quest, name) in __state)
+            quest.name = name;
     }
 }
