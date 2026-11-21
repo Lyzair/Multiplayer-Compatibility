@@ -37,6 +37,12 @@ namespace Multiplayer.Compat
     // - Character Editor's grave / cryptosleep casket open the editor from TryAcceptThing, a job toil that
     //   runs on every peer: the window is not opened outside the interface any more (select the casket and
     //   open the editor), and the grave's EjectContents override, called from the window's Close, is synced.
+    // - Edit lock + pause: taking a pawn sends a synced BeginEdit (pawn id, player name); while a pawn is locked
+    //   a Multiplayer pause lock holds its map (every map and the world for a pawn on no map), so nothing the
+    //   simulation does to the pawn is overwritten by the apply, and other players are refused that pawn. The
+    //   ApplyEdit that leaves the pawn applies and releases in one command (pause -> apply -> resume, the time
+    //   speed itself is never changed). The host releases the locks of a player who left; locks are not saved
+    //   and are cleared on every game load (a peer that still edits re-sends its BeginEdit after the load).
     [MpCompatFor("void.charactereditor")]
     public class CharacterEditor
     {
@@ -67,6 +73,13 @@ namespace Multiplayer.Compat
         }
 
         private static readonly Dictionary<Pawn, CloneState> clones = new();
+
+        // Synced state (changed only by BeginEdit / ApplyEdit / ReleaseOwner): pawn id -> (pawn, editing player).
+        private static readonly Dictionary<int, (Pawn pawn, string owner)> editLocks = new();
+        // Local: owners the host already asked to release; locks to re-send after a load.
+        private static readonly HashSet<string> releaseSent = new();
+        private static bool resendLocks;
+        private static Type editorUIType;
 
         private static Type ceditorType;
         private static FastInvokeHandler apiGetter;
@@ -99,6 +112,12 @@ namespace Multiplayer.Compat
         public CharacterEditor(ModContentPack mod)
         {
             MP.RegisterSyncMethod(typeof(CharacterEditor), nameof(ApplyEdit));
+            MP.RegisterSyncMethod(typeof(CharacterEditor), nameof(BeginEdit));
+            MP.RegisterSyncMethod(typeof(CharacterEditor), nameof(ReleaseOwner));
+            // Must be registered before a game loads (Multiplayer adds the pause-lock session at load).
+#pragma warning disable CS0618 // Type or member is obsolete
+            MP.RegisterPauseLock(IsEditPausing);
+#pragma warning restore CS0618
 
             // The grave overrides EjectContents (Multiplayer syncs the Building_Casket / CryptosleepCasket ones,
             // which an override bypasses); the casket uses the base one.
@@ -147,6 +166,14 @@ namespace Multiplayer.Compat
                           "the editor is disabled in multiplayer.");
 
             var harmony = MpCompat.harmony;
+            editorUIType = AccessTools.Inner(ceditorType, "EditorUI");
+            // The window closed by any path (Close sets the pawn to null itself; WindowStack.TryRemove does not).
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Window), nameof(Window.PostClose)),
+                postfix: new HarmonyMethod(typeof(CharacterEditor), nameof(PostWindowClose)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(GameComponentUtility), nameof(GameComponentUtility.FinalizeInit)),
+                postfix: new HarmonyMethod(typeof(CharacterEditor), nameof(PostGameLoad)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(Root_Play), nameof(Root_Play.Update)),
+                postfix: new HarmonyMethod(typeof(CharacterEditor), nameof(PostRootUpdate)));
             var setPawn = AccessTools.PropertySetter(ceditorType, "Pawn");
             harmony.Patch(setPawn,
                 prefix: new HarmonyMethod(typeof(CharacterEditor), nameof(PreSetPawn)),
@@ -401,6 +428,13 @@ namespace Multiplayer.Compat
             if (value == null)
                 return true;
 
+            if (editLocks.TryGetValue(value.thingIDNumber, out var lockInfo) && lockInfo.owner != MP.PlayerName)
+            {
+                Message($"{value.LabelShortCap} is being edited by {lockInfo.owner}.");
+                value = null;
+                return true;
+            }
+
             if (value.Dead || value.Destroyed)
             {
                 Message($"{value.LabelShortCap}: dead pawns cannot be edited in multiplayer.");
@@ -426,6 +460,8 @@ namespace Multiplayer.Compat
 
             value = clone;
             __state = true;
+            // Pause the pawn's map and lock the pawn for the other players while this window edits it.
+            BeginEdit(clones[clone].real.thingIDNumber, MP.PlayerName);
             return true;
         }
 
@@ -549,15 +585,14 @@ namespace Multiplayer.Compat
                     changed = true;
                 }
 
-                if (!changed)
-                    return;
-
-                var bytes = Gzip(WriteExposable(edit));
-                ApplyEdit(state.real, bytes);
+                // Unchanged: still sent, without payload, to release the lock and the pause.
+                var bytes = changed ? Gzip(WriteExposable(edit)) : null;
+                ApplyEdit(state.real.thingIDNumber, bytes);
             }
             catch (Exception e)
             {
                 Log.Error($"MPCompat :: Character Editor: could not send the edit of {state.real}: {e}");
+                ApplyEdit(state.real.thingIDNumber, null);
             }
         }
 
@@ -576,14 +611,120 @@ namespace Multiplayer.Compat
 
         #region Synced apply
 
-        // Synced. Runs on every peer, the sender included, from the same bytes.
-        private static void ApplyEdit(Pawn target, byte[] payload)
+        // Synced. Runs on every peer, the sender included, from the same bytes. Applies (payload may be null when
+        // nothing changed), then releases the edit lock - and with it the pause - in the same command.
+        private static void ApplyEdit(int targetId, byte[] payload)
         {
-            if (target == null || target.Destroyed || target.Dead || payload == null)
+            try
             {
-                Log.Warning($"MPCompat :: Character Editor: edit of {target} dropped (pawn gone or dead).");
-                return;
+                if (payload == null)
+                    return;
+                var target = ResolvePawn(targetId);
+                if (target == null || target.Destroyed || target.Dead)
+                {
+                    Log.Warning($"MPCompat :: Character Editor: edit of pawn {targetId} dropped (pawn gone or dead).");
+                    return;
+                }
+                ApplyPayload(target, payload);
             }
+            finally
+            {
+                editLocks.Remove(targetId);
+            }
+        }
+
+        // Synced. Locks the pawn for its editor; the pause lock holds its map while locked.
+        private static void BeginEdit(int targetId, string owner)
+        {
+            if (editLocks.TryGetValue(targetId, out var current) && current.owner != owner)
+                return; // two players took it at once: the first keeps it (the other's apply still lands, last wins)
+            var pawn = ResolvePawn(targetId);
+            if (pawn != null)
+                editLocks[targetId] = (pawn, owner);
+        }
+
+        // Synced, sent by the host: the player left (or never was there when the lock arrived).
+        private static void ReleaseOwner(string owner)
+        {
+            foreach (var id in editLocks.Where(kv => kv.Value.owner == owner).Select(kv => kv.Key).ToList())
+                editLocks.Remove(id);
+        }
+
+        private static bool IsEditPausing(Map map)
+        {
+            if (editLocks.Count == 0)
+                return false;
+            foreach (var (pawn, _) in editLocks.Values)
+            {
+                if (pawn == null || pawn.Destroyed)
+                    continue;
+                var pawnMap = pawn.MapHeld;
+                if (pawnMap == null || pawnMap == map)
+                    return true;
+            }
+            return false;
+        }
+
+        private static Pawn ResolvePawn(int id)
+        {
+            if (MP.TryGetThingById(id, out var thing) && thing is Pawn pawn)
+                return pawn;
+            return Find.WorldPawns?.AllPawnsAliveOrDead.FirstOrDefault(p => p.thingIDNumber == id);
+        }
+
+        private static void PostWindowClose(Window __instance)
+        {
+            if (editorUIType == null || __instance.GetType() != editorUIType || !MP.IsInMultiplayer || !ready)
+                return;
+            var current = CurrentEditorPawn();
+            if (current != null && clones.ContainsKey(current))
+                AccessTools.PropertySetter(ceditorType, "Pawn").Invoke(apiGetter(null), new object[] { null });
+        }
+
+        private static void PostGameLoad()
+        {
+            // Not saved: every peer starts a loaded game (join point included) without locks.
+            editLocks.Clear();
+            releaseSent.Clear();
+            resendLocks = clones.Count > 0;
+        }
+
+        private static void PostRootUpdate()
+        {
+            if (!MP.IsInMultiplayer || !MP.InInterface)
+                return;
+            if (resendLocks)
+            {
+                resendLocks = false;
+                // The load made new objects: point the open clone at the reloaded pawn and things, or drop it.
+                foreach (var pair in clones.ToList())
+                {
+                    var real = ResolvePawn(pair.Value.real.thingIDNumber);
+                    if (real == null)
+                    {
+                        clones.Remove(pair.Key);
+                        continue;
+                    }
+                    pair.Value.real = real;
+                    pair.Value.realThings = AllThings(real).Where(t => t.thingIDNumber >= 0)
+                        .GroupBy(t => t.thingIDNumber).ToDictionary(g => g.Key, g => g.First());
+                    BeginEdit(real.thingIDNumber, MP.PlayerName);
+                }
+            }
+            if (!MP.IsHosting || editLocks.Count == 0 || UnityEngine.Time.frameCount % 60 != 0)
+                return;
+            var present = new HashSet<string>(MP.GetPlayers().Select(p => p.Username));
+            foreach (var owner in editLocks.Values.Select(v => v.owner).Distinct().ToList())
+            {
+                if (present.Contains(owner) || !releaseSent.Add(owner))
+                    continue;
+                ReleaseOwner(owner);
+            }
+            releaseSent.RemoveWhere(o => editLocks.Values.All(v => v.owner != o));
+        }
+
+        private static void ApplyPayload(Pawn target, byte[] payload)
+        {
 
             var xml = Gunzip(payload);
             var present = PresentTrackers(xml);
