@@ -142,7 +142,8 @@ public class VisitSettlements
     // interacting pawn's inventory) is inline in DoWindowContents. Its one Widgets.ButtonText call
     // is swapped for a wrapper that, in a multiplayer session, sends the selection to a synced
     // method doing the same transaction and reports the button as not pressed. With nothing
-    // selected or too little silver the click passes through, so the dialog's own messages show.
+    // selected or too little silver the wrapper shows the dialog's own rejection message and also reports the
+    // button as not pressed, so the unsynced inline transaction never runs in the interface.
     private static void SetUpTradeSupplies()
     {
         var type = AccessTools.TypeByName("VS_Dialog_TradeSupplies");
@@ -192,14 +193,22 @@ public class VisitSettlements
         if (!clicked || !MP.IsInMultiplayer || !MP.InInterface)
             return clicked;
 
+        // In the interface the dialog's own transaction must never run (it is not synced): show the two
+        // rejection messages it would show and report the button as not pressed.
         var selected = tradeSelectedField(dialog).Where(pair => pair.Value > 0).ToList();
         if (selected.Count == 0)
-            return true;
+        {
+            Messages.Message("VS_NoItemsSelected".Translate(), MessageTypeDefOf.RejectInput);
+            return false;
+        }
 
         var interacting = tradeInteractingPawnField(dialog);
         var cost = selected.Sum(pair => pair.Value * Mathf.CeilToInt(pair.Key.BaseMarketValue));
         if (interacting?.inventory == null || interacting.inventory.innerContainer.Where(t => t.def == ThingDefOf.Silver).Sum(t => t.stackCount) < cost)
-            return true;
+        {
+            Messages.Message("VS_NotEnoughSilverReq".Translate(cost), MessageTypeDefOf.RejectInput);
+            return false;
+        }
 
         SyncedTradeSupplies(interacting, tradeTargetPawnField(dialog),
             selected.Select(pair => pair.Key).ToList(), selected.Select(pair => pair.Value).ToList());
