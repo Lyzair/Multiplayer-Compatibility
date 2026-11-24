@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using Multiplayer.API;
 using RimWorld;
@@ -106,6 +107,20 @@ namespace Multiplayer.Compat
                 MP.RegisterSyncMethod(typeof(GiddyUp2MemeGoddessFork), nameof(SyncedColumnSetValue));
 
                 InitCaravanWidget(pawnDataType);
+
+                // ExtendedDataStorage.GetExtendedPawnData creates and stores an entry for any pawn it has none for, and
+                // drawing, tooltips, the pawn tables and float menus call it - so a peer's store grew with what that
+                // player looked at (ISSUES #700: client 638 entries, host 627). RemountFix iterates the store in its
+                // order (GoMount per mounted pawn, job ids drawn in that order), and saves differ. In the interface a
+                // missing entry is answered with a default one kept outside the store; every write from the interface is
+                // a synced call that looks the pawn up again in the simulation, which stores it there on every peer.
+                var storageType = AccessTools.TypeByName("GiddyUp.ExtendedDataStorage");
+                var getStored = storageType == null ? null : AccessTools.DeclaredMethod(storageType, "GetExtendedPawnData", new[] { typeof(Pawn) });
+                extendedPawnDataCtor = AccessTools.DeclaredConstructor(pawnDataType, new[] { typeof(Pawn) });
+                if (getStored == null || extendedPawnDataCtor == null || AccessTools.DeclaredField(storageType, "_extendedPawnDataStore") == null)
+                    Log.Warning("MPCompat :: GiddyUp2MemeGoddessFork - could not find ExtendedDataStorage.GetExtendedPawnData/_extendedPawnDataStore, the interface keeps adding store entries");
+                else
+                    MpCompat.harmony.Patch(getStored, prefix: new HarmonyMethod(typeof(GiddyUp2MemeGoddessFork), nameof(PreGetExtendedPawnData)));
             }
 
             // No-mount / drop-animal area designators (sync-lint ISSUES #365). Designator_GU.ProcessInput >
@@ -167,6 +182,17 @@ namespace Multiplayer.Compat
 
         private static MethodInfo extendedPawnDataPawn;
         private static FastInvokeHandler getExtendedPawnData;
+        private static ConstructorInfo extendedPawnDataCtor;
+        private static readonly ConditionalWeakTable<Pawn, object> interfacePawnData = new();
+
+        private static bool PreGetExtendedPawnData(Pawn pawn, System.Collections.IDictionary ____extendedPawnDataStore, ref object __result)
+        {
+            if (pawn == null || !MP.IsInMultiplayer || !MP.InInterface || ____extendedPawnDataStore.Contains(pawn.thingIDNumber))
+                return true;
+
+            __result = interfacePawnData.GetValue(pawn, p => extendedPawnDataCtor.Invoke(new object[] { p }));
+            return false;
+        }
 
         private static void SyncExtendedPawnData(SyncWorker sync, ref object pawnData)
         {
